@@ -1,0 +1,86 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  radio:
+    name: Radio scripts and package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Shell syntax
+        run: |
+          for f in app/src/main/radio/*.sh; do
+            sh -n "$f" && echo "ok  $f"
+          done
+
+      - name: ShellCheck (errors only)
+        run: shellcheck --shell=sh --severity=error app/src/main/radio/*.sh
+
+      - name: Radio package matches the app version and carries its patches
+        run: |
+          python3 -I - <<'PY'
+          import re, zipfile
+          gradle = open("app/build.gradle.kts").read()
+          want = re.search(r'versionName = "([^"]+)"', gradle).group(1)
+          z = zipfile.ZipFile("app/src/main/assets/radio-mt6991.zip")
+          assert z.testzip() is None, "damaged zip member"
+          prop = z.read("module.prop").decode()
+          got = re.search(r"^version=(.+)$", prop, re.M).group(1)
+          assert got == want, f"module.prop version {got} != app versionName {want}"
+          for name in ("owly", "profiles/6/owly"):
+              site = z.read(name)[0x4B8644:0x4B8648].hex()
+              assert site == "14008052", f"{name}: stored-archive patch missing ({site})"
+          for name in ("bin/owly-watch.sh", "bin/speed-watch.sh", "bin/stack.sh", "bin/remove.sh", "service.sh"):
+              src = name.split("/")[-1]
+              assert z.read(name) == open(f"app/src/main/radio/{src}", "rb").read(), f"{name} is stale; rerun package-mt6991.py"
+          print("radio package ok:", got)
+          PY
+
+  app:
+    name: Unit tests and APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Build debug APK
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: app/build/reports/tests/
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MT6991-Airdrop-${{ github.sha }}
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
