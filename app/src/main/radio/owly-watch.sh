@@ -18,6 +18,21 @@ DAEMON_LOG=$S/daemon.log
 MIN_GAP=45
 POLL=2
 
+# Rebuilds back off: 15 s after the first, doubling to 2 minutes while they keep
+# failing, and back to 15 s once the stack has stayed healthy for 5 minutes. A
+# fixed 45 s made every recovery slow and still let a broken radio be reloaded
+# forty times an hour.
+GAP_MIN=15
+GAP_MAX=120
+GAP_RESET=300
+rebuilds=0
+rebuild_gap() {
+    g=$GAP_MIN; n=1
+    while [ "$n" -lt "$rebuilds" ] && [ "$g" -lt "$GAP_MAX" ]; do g=$((g * 2)); n=$((n + 1)); done
+    [ "$g" -gt "$GAP_MAX" ] && g=$GAP_MAX
+    echo "$g"
+}
+
 RX_HOLD_MAX=180
 
 REFRESH_AT=480
@@ -58,6 +73,29 @@ log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG"; }
 now() { date +%s; }
 
 SETMETHOD_FILE=$STATE/setmethod
+
+# TCP over AWDL sees the radio leave the channel many times a second. With the
+# defaults Linux treats those gaps as idle and drops back to slow start, and
+# caches the low window of a bad send for the next one to the same address. Both
+# are global settings, so they are applied only while AirDrop is on and the
+# previous values are put back afterwards (and by remove.sh).
+TCP_SAVED=$STATE/tcp-saved
+TCP_KNOBS="tcp_slow_start_after_idle:0 tcp_no_metrics_save:1"
+tune_tcp() {
+    for kv in $TCP_KNOBS; do
+        k=${kv%%:*}; v=${kv#*:}; f=/proc/sys/net/ipv4/$k
+        [ -w "$f" ] || continue
+        grep -q "^$k " "$TCP_SAVED" 2>/dev/null || echo "$k $(cat "$f")" >> "$TCP_SAVED"
+        echo "$v" > "$f" 2>/dev/null
+    done
+}
+restore_tcp() {
+    [ -f "$TCP_SAVED" ] || return 0
+    while read -r k v; do
+        case "$k" in tcp_*) [ -n "$v" ] && echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null ;; esac
+    done < "$TCP_SAVED"
+    rm -f "$TCP_SAVED"
+}
 
 set_state() {
     want=$1
@@ -136,6 +174,34 @@ echo $$ > "$LOCK"
 trap 'rm -f "$LOCK"' EXIT
 
 KEEPER=$MODDIR/bin/osharekeep.sh
+
+# The daemon's log only grows until trim_logs rewrites it. Searching all of it
+# (up to 2 MB) several times every two seconds competes with transfers, so
+# remember how far it has been read and look only at what was added. The scan
+# starts 4 KiB before the old end so a line that was half written last time is
+# read whole; for a "last such line" answer reading it twice changes nothing.
+LOG_SEEN=0
+LAST_SESSION=""
+LAST_HOLD=""
+scan_log() {
+    size=$(stat -c %s "$DAEMON_LOG" 2>/dev/null)
+    case "$size" in ''|*[!0-9]*) size=0 ;; esac
+    if [ "$size" -lt "$LOG_SEEN" ]; then
+        LOG_SEEN=0; LAST_SESSION=""; LAST_HOLD=""
+    fi
+    [ "$size" -gt "$LOG_SEEN" ] || return 0
+    from=$((LOG_SEEN - 4096))
+    [ "$from" -lt 0 ] && from=0
+    found=$(tail -c +$((from + 1)) "$DAEMON_LOG" 2>/dev/null |
+        grep -a -e 'session up as' -e 'session down' -e 'holding off: Wi-Fi was turned back on')
+    LOG_SEEN=$size
+    [ -n "$found" ] || return 0
+    line=$(printf '%s\n' "$found" | grep -a -e 'session up as' -e 'session down' | tail -n 1)
+    [ -n "$line" ] && LAST_SESSION=$line
+    line=$(printf '%s\n' "$found" | grep -a -e 'session up as' -e 'holding off' | tail -n 1)
+    [ -n "$line" ] && LAST_HOLD=$line
+    return 0
+}
 
 session_count() {
     count=$(grep -ac 'session up as' "$DAEMON_LOG" 2>/dev/null)
@@ -243,8 +309,8 @@ was_wanted=""
 # While a session is up the daemon logs a STATS line every 10 s, and tx_action
 # rises steadily because it beacons even with nobody nearby; both stopping means
 # the session is dead whatever the interfaces say.
-LIVE_EVERY=15        # polls between checks (30 s)
-LIVE_STRIKES=3       # failed checks in a row before rebuilding (90 s)
+LIVE_EVERY=6         # polls between checks (12 s; the daemon reports every 10 s)
+LIVE_STRIKES=3       # failed checks in a row before rebuilding (36 s)
 live_tick=0
 live_stats=""
 live_tx=""
@@ -347,6 +413,7 @@ while true; do
         if [ "$was_wanted" != "no" ]; then
             log "AirDrop not wanted (oshare_state != 1); keeping hands off the radio"
             was_wanted="no"
+            restore_tcp
         fi
         hold_since=""
         if ! pidof owly >/dev/null 2>&1 &&
@@ -374,7 +441,8 @@ while true; do
 
     if [ "$coex" = off ] && [ "$(settings get global wifi_on 2>/dev/null)" = 1 ] &&
         pidof owly >/dev/null 2>&1; then
-        last=$(grep -a -e 'holding off: Wi-Fi was turned back on' -e 'session up as' "$DAEMON_LOG" 2>/dev/null | tail -1)
+        scan_log
+        last=$LAST_HOLD
         case "$last" in
             *'holding off'*) sleep "$POLL"; continue ;;
         esac
@@ -388,6 +456,7 @@ while true; do
     if [ "$was_wanted" != "yes" ]; then
         log "AirDrop wanted (oshare_state = 1); looking after the stack"
         was_wanted="yes"
+        tune_tcp
         rm -f "$MARK"
         between_rounds=0
         reset_liveness
@@ -411,7 +480,8 @@ while true; do
     elif [ ! -e /sys/class/net/awdl0 ]; then bad="no awdl0"
     elif ! pidof owly >/dev/null 2>&1; then bad="owly not running"
     else
-        case "$(grep -a -e 'session up as' -e 'session down' "$DAEMON_LOG" 2>/dev/null | tail -1)" in
+        scan_log
+        case "$LAST_SESSION" in
             *'session up as'*) session_dead; bad=$dead_reason ;;
             *) reset_liveness ;;
         esac
@@ -423,7 +493,8 @@ while true; do
         gap=$(( $(now) - ${last:-0} ))
 
         between=0
-        last_word=$(grep -a -e 'session up as' -e 'session down' "$DAEMON_LOG" 2>/dev/null | tail -1)
+        scan_log
+        last_word=$LAST_SESSION
         [ -n "$force" ] && last_word=forced
         case "$last_word" in
             *'session down'*) if pidof owly >/dev/null 2>&1; then
@@ -450,9 +521,10 @@ while true; do
         fi
         hold_since=""
 
-        if [ "$gap" -lt "$MIN_GAP" ] && [ -z "$force" ]; then
+        hold=$(rebuild_gap)
+        if [ "$gap" -lt "$hold" ] && [ -z "$force" ]; then
             waited=$(( ${waited:-0} + $POLL ))
-            [ $((waited % 15)) -eq 5 ] && log "unhealthy: $bad -- holding off ${gap}s/${MIN_GAP}s since the last restart"
+            [ $((waited % 15)) -eq 5 ] && log "unhealthy: $bad -- holding off ${gap}s/${hold}s since the last restart"
             sleep "$POLL"
             continue
         fi
@@ -460,6 +532,7 @@ while true; do
 
         log "unhealthy: $bad -- restarting the stack"
         echo "$(now)" > "$MARK"
+        rebuilds=$((rebuilds + 1))
 
         last_rx=""
         reset_liveness
@@ -517,12 +590,18 @@ while true; do
 
     if [ -z "$bad" ]; then
         between_rounds=0
+        if [ "$rebuilds" -gt 0 ]; then
+            last=0
+            [ -f "$MARK" ] && last=$(cat "$MARK" 2>/dev/null)
+            [ $(( $(now) - ${last:-0} )) -ge "$GAP_RESET" ] && rebuilds=0
+        fi
         trim_tick=$(( ${trim_tick:-0} + 1 ))
         if [ "$trim_tick" -ge 150 ]; then
             trim_tick=0
             trim_logs
         fi
-        last=$(grep -a -e 'session up as' -e 'session down' "$DAEMON_LOG" 2>/dev/null | tail -1)
+        scan_log
+        last=$LAST_SESSION
         case "$last" in
             *'session up as'*)
                 if session_is_stale; then

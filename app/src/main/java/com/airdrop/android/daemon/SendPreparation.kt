@@ -20,3 +20,14 @@ internal class SendPreparation {
         if (cancelled) throw java.util.concurrent.CancellationException("Send preparation cancelled")
     }
 }
+
+/**
+ * The file behind one of the app's own share URIs (`content://<pkg>.sharefiles/outgoing/<id>/<index>/<name>`),
+ * as `<dataDir>/cache/outgoing/<id>/<index>/<name>`. Anything else, or any segment that could leave that
+ * directory, gives null.
+ */
+internal fun stagedPath(dataDir: String, segments: List<String>): java.io.File? {
+    if (segments.size != 4 || segments[0] != "outgoing") return null
+    if (segments.any { it.isEmpty() || it == "." || it == ".." || '/' in it || '\u0000' in it }) return null
+    return java.io.File(dataDir, "cache/" + segments.joinToString("/"))
+}

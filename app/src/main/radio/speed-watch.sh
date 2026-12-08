@@ -133,6 +133,23 @@ rsettle=0
 rsaved_idx=0
 rsaved_at=0
 
+# Only what the daemon added to its log since the last look is searched; see the
+# same function in owly-watch.sh.
+LOG_SEEN=0
+LAST_SESSION=""
+scan_log() {
+    size=$(stat -c %s "$LOG" 2>/dev/null)
+    case "$size" in ''|*[!0-9]*) size=0 ;; esac
+    if [ "$size" -lt "$LOG_SEEN" ]; then LOG_SEEN=0; LAST_SESSION=""; fi
+    [ "$size" -gt "$LOG_SEEN" ] || return 0
+    from=$((LOG_SEEN - 4096))
+    [ "$from" -lt 0 ] && from=0
+    line=$(tail -c +$((from + 1)) "$LOG" 2>/dev/null | grep -a -e 'session up as' -e 'session down' | tail -n 1)
+    LOG_SEEN=$size
+    [ -n "$line" ] && LAST_SESSION=$line
+    return 0
+}
+
 reset_window() { win_n=0; win_sum=0; settle=$SETTLE; }
 
 apply_rate() {
@@ -271,7 +288,8 @@ while :; do
         session=""; session_ok=""
     elif [ "${session%%:*}" != "$index" ] || [ -z "$session_ok" ] || [ $((tick % 5)) -eq 0 ]; then
         wanted=$(settings get system oshare_state 2>/dev/null)
-        event=$(grep -a -e 'session up as' -e 'session down' "$LOG" 2>/dev/null | tail -1)
+        scan_log
+        event=$LAST_SESSION
         session="$index:$event"
         case "$event" in *'session up as'*) session_ok=1 ;; *) session_ok="" ;; esac
     fi

@@ -30,6 +30,12 @@ done
 if [ -f "$D/bin/stack.sh" ]; then
     sh "$D/bin/stack.sh" down || { echo 'Radio did not stop; installation retained'; exit 1; }
 fi
+if [ -f "$S/stack/tcp-saved" ]; then
+    while read -r k v; do
+        case "$k" in tcp_*) [ -n "$v" ] && echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null ;; esac
+    done < "$S/stack/tcp-saved"
+    rm -f "$S/stack/tcp-saved"
+fi
 [ -f "$S/wifi-was-on" ] && [ "$(settings get global wifi_on)" != 1 ] && svc wifi enable
 settings put system oshare_state "$orig"
 settings delete global airdrop_awdl_tx

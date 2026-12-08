@@ -22,6 +22,34 @@ def restore_wifi_policy(daemon: bytes) -> bytes:
         raise ValueError("Pad 2 daemon has inconsistent coexistence branches")
     return bytes(restored)
 
+def stored_archives(daemon: bytes) -> bytes:
+    # owly deflates the whole send archive into a spool file before it even
+    # sends /Ask. Photos and videos don't compress, so that is CPU time spent
+    # before the first byte goes out. Encoder::new(kind, level) keeps the level
+    # in w20 (`mov w20, w1`); pinning it to 0 makes flate2 write stored blocks,
+    # still valid gzip and DVZip, about twice as fast to prepare and no larger
+    # for media.
+    offset = 0x4B8644  # vaddr 0x8B8644 in Encoder::new
+    keep_level = bytes.fromhex("f4 03 01 2a")  # mov w20, w1
+    level_zero = bytes.fromhex("14 00 80 52")  # mov w20, #0
+    site = daemon[offset : offset + 4]
+    if site == level_zero:
+        return daemon
+    if site != keep_level:
+        raise ValueError(f"Unexpected compression-level instruction at {offset:#x}")
+    patched = bytearray(daemon)
+    patched[offset : offset + 4] = level_zero
+    return bytes(patched)
+
+def unstored(daemon: bytes) -> bytes:
+    """The daemon as built, so the checks below see the bytes they know."""
+    offset = 0x4B8644
+    if daemon[offset : offset + 4] != bytes.fromhex("14 00 80 52"):
+        return daemon
+    original = bytearray(daemon)
+    original[offset : offset + 4] = bytes.fromhex("f4 03 01 2a")
+    return bytes(original)
+
 def channel_six_daemon(daemon: bytes) -> bytes:
 
     sites = (
@@ -41,8 +69,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.3-mt6991",
-        "versionCode=103",
+        "version=1.0.4-mt6991",
+        "versionCode=104",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -98,7 +126,7 @@ def main() -> None:
     staged = asset.with_suffix(".zip.new")
     try:
         with ZipFile(asset) as old, ZipFile(staged, "w") as new:
-            daemon = restore_wifi_policy(old.read("owly"))
+            daemon = stored_archives(restore_wifi_policy(unstored(old.read("owly"))))
             for entry in old.infolist():
                 if entry.filename.startswith("profiles/6/"):
                     continue

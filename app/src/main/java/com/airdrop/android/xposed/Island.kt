@@ -452,8 +452,19 @@ object Island {
             val box = File(app.cacheDir, "owly-send/${System.currentTimeMillis()}").apply { mkdirs() }
             val paths = ArrayList<String>()
             try {
+                val used = HashSet<String>()
                 for (uri in uris) {
-                    val f = uniqueFile(box, nameOf(uri))
+                    val staged = stagedByApp(uri)
+                    if (staged != null) {
+                        // The app has already copied this file into its own cache and keeps it until the send
+                        // ends. The daemon runs as root and can read it there, so link to it instead of copying
+                        // it a second time; a large video otherwise waits for two full copies before /Ask.
+                        val link = File(box, uniqueName(used, staged.name))
+                        android.system.Os.symlink(staged.path, link.path)
+                        paths += link.path
+                        continue
+                    }
+                    val f = File(box, uniqueName(used, nameOf(uri)))
                     val input = app.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
                     input.use { s -> f.outputStream().use { o -> s.copyTo(o, 256 * 1024) } }
                     paths += f.path
@@ -486,6 +497,26 @@ object Island {
             if (it.moveToFirst()) it.getString(0)?.let { n -> return n.replace('/', '_') }
         }
         return u.lastPathSegment?.substringAfterLast('/') ?: "shared-file"
+    }
+
+    /**
+     * Where the app staged [u], if it is one of the app's own share URIs. Only `outgoing/<id>/<index>/<name>`
+     * under the app's cache is accepted; anything else is copied as before.
+     */
+    private fun stagedByApp(u: android.net.Uri): File? = runCatching {
+        if (u.scheme != "content" || u.authority != "$appPkg.sharefiles") return@runCatching null
+        val dataDir = module.moduleApplicationInfo.dataDir ?: return@runCatching null
+        com.airdrop.android.daemon.stagedPath(dataDir, u.pathSegments)
+    }.getOrNull()
+
+    /** Distinct names inside one send: the daemon refuses two items with the same name. */
+    internal fun uniqueName(used: MutableSet<String>, name: String): String {
+        val clean = name.replace('/', '_').ifBlank { "shared-file" }
+        var candidate = clean; var n = 1
+        val stem = clean.substringBeforeLast('.', clean)
+        val ext = clean.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+        while (!used.add(candidate)) candidate = "$stem ($n)$ext".also { n++ }
+        return candidate
     }
 
     internal fun uniqueFile(dir: File, name: String): File {
