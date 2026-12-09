@@ -48,6 +48,13 @@ PROFILE_6=$MODDIR/profiles/6/owly
 # 149 until the send is over. policy-5ghz ("turn Wi-Fi off during transfers")
 # keeps it on 149 throughout, because Wi-Fi is off whenever it is in use.
 preferred_channel() {
+    # Wi-Fi already on 149 (5745 MHz): AirDrop shares its channel and the chip
+    # never has to switch. Any other pairing time-shares one radio between two
+    # channels, which on this chip leaves Wi-Fi with almost nothing.
+    if [ "$(iw dev wlan0 link 2>/dev/null | awk '/^[[:space:]]*freq:/ { print int($2); exit }')" = 5745 ]; then
+        echo 149
+        return
+    fi
     if [ ! -f "$S/coex-on" ] || [ ! -x "$PROFILE_6" ] || [ -f "$S/policy-5ghz" ]; then
         echo 149
         return

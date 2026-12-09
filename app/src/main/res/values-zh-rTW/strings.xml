@@ -91,9 +91,9 @@
     <string name="policy_body">選擇 AirDrop 傳送或接收時，Wi-Fi 要怎麼處理。</string>
     <string name="policy_during">傳輸期間</string>
     <string name="policy_keep">保持 Wi-Fi</string>
-    <string name="policy_keep_sub">AirDrop 改用 2.4 GHz 頻段，Wi-Fi 完全不受影響，但速度受限（約 4 MB/s）。</string>
+    <string name="policy_keep_sub">AirDrop 改用 2.4 GHz 頻段，Wi-Fi 完全不受影響，但速度受限（約 4 MB/s）。如果 Wi-Fi 在 5 GHz 頻道 149，AirDrop 會共用該頻道並全速傳輸。</string>
     <string name="policy_yield">Wi-Fi 讓路</string>
-    <string name="policy_yield_sub">Wi-Fi 保持快速：AirDrop 平時在 2.4 GHz 待命。傳出檔案時改用 5 GHz 並暫停 Wi-Fi 以全速傳送，結束後兩者恢復。傳送開始約慢 10 秒。接收使用 2.4 GHz（約 4 MB/s）。</string>
+    <string name="policy_yield_sub">AirDrop 在 5 GHz 頻道 149 待命。路由器的 5 GHz 若是其他頻道，晶片要在兩個頻道間切換，AirDrop 開著時 Wi-Fi 會變得非常慢；把路由器改成頻道 149 即可避免。傳出檔案時 Wi-Fi 會暫停以全速傳送，結束後恢復（Wi-Fi 在頻道 149 時不需要，會略過）。</string>
     <string name="lang_title">語言</string>
     <string name="lang_body">預設跟隨系統。</string>
     <string name="lang_system">跟隨系統</string>

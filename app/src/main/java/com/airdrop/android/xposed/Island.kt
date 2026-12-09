@@ -82,13 +82,22 @@ object Island {
     @Volatile private var dispatchedAt = 0L
     @Volatile private var sawDownSince = 0L
 
+    /**
+     * Wi-Fi on channel 149 (5745 MHz) is the channel AirDrop uses, so a send has nothing to win from Wi-Fi
+     * yielding: both run on one channel without switching, and pausing Wi-Fi would only cut the connection.
+     */
+    @Suppress("DEPRECATION")
+    private fun wifiOnAirDropChannel(): Boolean = runCatching {
+        app.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.frequency == 5745
+    }.getOrDefault(false)
+
     private fun setYield(on: Boolean) {
         yieldSends = on
         runCatching { app.getSharedPreferences("airdrop_bridge", Context.MODE_PRIVATE).edit().putBoolean("yield", on).apply() }
     }
 
     fun dispatchSend(mac: String, paths: List<String>, urls: List<String>, allowYield: Boolean = true, onUnreachable: () -> Unit) {
-        if (allowYield && yieldSends && coexWantedNow) {
+        if (allowYield && yieldSends && coexWantedNow && !wifiOnAirDropChannel()) {
             try {
                 module.log(android.util.Log.INFO, Module.TAG, "Wi-Fi steps aside for this send", null)
                 yielded = true
