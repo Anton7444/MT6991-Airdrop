@@ -69,8 +69,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.5-mt6991",
-        "versionCode=105",
+        "version=1.0.6-mt6991",
+        "versionCode=106",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -136,6 +136,9 @@ def main() -> None:
                 if entry.filename == "owly":
                     data = daemon
                 elif entry.filename == "bin/speed-vcmd":
+                    # Static, so it needs no NDK to rebuild:
+                    #   pip install ziglang
+                    #   python -m ziglang cc -target aarch64-linux-musl -static -O2 -s -o speed-vcmd.bin speed-vcmd.c
                     data = (source / "speed-vcmd.bin").read_bytes()
                 elif entry.filename == "service.sh":
                     data = (source / "service.sh").read_bytes()
