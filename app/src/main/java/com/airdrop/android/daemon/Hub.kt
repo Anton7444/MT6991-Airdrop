@@ -143,9 +143,10 @@ object Hub {
 
     private fun pushPolicy() {
         askModule(Intent().putExtra("cmd", "policy").putExtra("yield", _policy.value == WifiPolicy.Yield))
-        // Idle on 5 GHz channel 149 unless the user chose to keep Wi-Fi undisturbed. On 2.4 GHz channel 6 an
-        // iPhone gives AirDrop one or two of its sixteen slots, and its request took 5-6 s to arrive instead of 1-2.
-        Thread({ RadioInstaller.syncChannelMarker(_policy.value != WifiPolicy.KeepWifi) }, "airdrop-policy-marker").start()
+        // Idle on 5 GHz channel 149 only when Wi-Fi is turned off for transfers. Idling there beside Wi-Fi on
+        // another 5 GHz channel left Wi-Fi with 0.1 Mbps on this chip (17 Mbps with AirDrop off), so "Wi-Fi
+        // yields" waits on channel 6 like "Keep Wi-Fi" and moves to 149 only for a send.
+        Thread({ RadioInstaller.syncChannelMarker(_policy.value == WifiPolicy.StopWifi) }, "airdrop-policy-marker").start()
     }
 
     private val policyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

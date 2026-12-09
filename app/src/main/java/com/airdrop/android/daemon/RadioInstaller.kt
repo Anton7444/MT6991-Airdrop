@@ -261,6 +261,43 @@ object RadioInstaller {
     fun installedVersion(): String? =
         su("grep ^version= $DIR/module.prop 2>/dev/null", 20).trim().removePrefix("version=").ifEmpty { null }
 
+    /**
+     * Everything needed to debug a problem after the fact, in one file under Download: the summary [log], the
+     * full watchdog, rate and daemon logs, the system log of the app, the share app (with this module inside it)
+     * and LSPosed, the Wi-Fi state and the radio's kernel messages. Returns the file's path, or null.
+     */
+    fun saveReport(): String? {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val path = "/data/media/0/Download/AirDrop-report-$stamp.txt"
+        val summary = log()
+        val details = su(
+            "echo '== versions'; getprop ro.product.model; getprop ro.build.display.id; uname -r; " +
+                "grep ^version= $DIR/module.prop; dumpsys package com.coloros.oshare 2>/dev/null | grep -m1 versionName; echo; " +
+                "echo '== wifi'; iw dev 2>/dev/null; iw dev wlan0 link 2>/dev/null; echo; " +
+                "echo '== settings'; for k in oshare_state; do echo \"\$k=\$(settings get system \$k)\"; done; " +
+                "echo \"wifi_on=\$(settings get global wifi_on)\"; ls -la /data/adb/owly 2>&1; echo; " +
+                "echo '== watch.log'; tail -n 300 /data/adb/owly/stack/watch.log 2>/dev/null; echo; " +
+                "echo '== speed-watch.log'; tail -n 150 /data/adb/owly/stack/speed-watch.log 2>/dev/null; echo; " +
+                "echo '== daemon.log (events)'; tail -c 400000 /data/adb/owly/daemon.log 2>/dev/null | grep -a -v STATS | tail -n 400; echo; " +
+                "echo '== daemon.log (stats)'; tail -c 100000 /data/adb/owly/daemon.log 2>/dev/null | grep -a STATS | tail -n 20; echo; " +
+                "echo '== radio.log'; tail -n 80 /data/adb/owly/stack/radio.log 2>/dev/null; echo; " +
+                "echo '== logcat (AirDrop, OnePlus Share, LSPosed)'; logcat -d -v time -t 20000 2>/dev/null | " +
+                "grep -i -E 'airdrop|oshare|owly|lsposed|xposed|wonder|WifiP2p|p2p0' | tail -n 3000; echo; " +
+                "echo '== crashes'; logcat -d -b crash -v time 2>/dev/null | tail -n 200; echo; " +
+                "echo '== kernel (radio)'; dmesg 2>/dev/null | grep -i -E 'wonder|awdl|gen4m|wlan|p2p' | tail -n 300",
+            90,
+        )
+        val tmp = java.io.File.createTempFile("report", ".txt")
+        return try {
+            tmp.writeText("AirDrop report $stamp\n\n$summary\n$details")
+            tmp.setReadable(true, false)
+            val out = su("cat '${tmp.path}' > '$path' && chmod 664 '$path' && echo SAVED", 30)
+            if (out.contains("SAVED")) path.replace("/data/media/0/", "/sdcard/") else null
+        } finally {
+            tmp.delete()
+        }
+    }
+
     fun log(): String = su(
         "echo '== su'; id; echo; " +
             "echo '== process'; ps -A | grep -E ' owly\$'; echo; " +

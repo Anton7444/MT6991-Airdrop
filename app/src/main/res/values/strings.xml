@@ -93,7 +93,7 @@
     <string name="policy_keep">Keep Wi-Fi</string>
     <string name="policy_keep_sub">AirDrop moves to the 2.4 GHz band so Wi-Fi is never interrupted. Speed is limited (about 4 MB/s). If your Wi-Fi is on 5 GHz channel 149, AirDrop shares that channel at full speed instead.</string>
     <string name="policy_yield">Wi-Fi yields</string>
-    <string name="policy_yield_sub">AirDrop waits on 5 GHz channel 149. If your router\'s 5 GHz uses another channel, the radio has to switch between the two and Wi-Fi becomes very slow while AirDrop is on; set the router to channel 149 to avoid that. When you send, Wi-Fi pauses so the send runs at full speed, then comes back (not needed, and skipped, when Wi-Fi is on 149).</string>
+    <string name="policy_yield_sub">Wi-Fi stays fast: AirDrop waits on 2.4 GHz. When you send, AirDrop moves to 5 GHz and Wi-Fi pauses so the send runs at full speed, then both come back. Sends take about 10 s longer to start. Receiving uses 2.4 GHz (about 4 MB/s).</string>
     <string name="lang_title">Language</string>
     <string name="lang_body">Follows the system by default.</string>
     <string name="lang_system">System default</string>
@@ -174,4 +174,7 @@
     <string name="log_refresh">Refresh</string>
     <string name="restart_share">Restart OnePlus Share</string>
     <string name="health_outdated">AirDrop service is outdated</string>
+    <string name="save_report">Save full report</string>
+    <string name="report_saved">Report saved to %1$s</string>
+    <string name="report_failed">Could not save the report</string>
 </resources>

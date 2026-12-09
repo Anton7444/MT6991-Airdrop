@@ -18,12 +18,11 @@ DAEMON_LOG=$S/daemon.log
 MIN_GAP=45
 POLL=2
 
-# Rebuilds back off: 15 s after the first, doubling to 2 minutes while they keep
-# failing, and back to 15 s once the stack has stayed healthy for 5 minutes. A
-# fixed 45 s made every recovery slow and still let a broken radio be reloaded
-# forty times an hour.
-GAP_MIN=15
-GAP_MAX=120
+# Rebuilds back off: 45 s after the first (as before), doubling to 6 minutes
+# while they keep failing, and back to 45 s once the stack has stayed healthy
+# for 5 minutes, so a broken radio is not reloaded over and over.
+GAP_MIN=45
+GAP_MAX=360
 GAP_RESET=300
 rebuilds=0
 rebuild_gap() {
@@ -316,8 +315,8 @@ was_wanted=""
 # While a session is up the daemon logs a STATS line every 10 s, and tx_action
 # rises steadily because it beacons even with nobody nearby; both stopping means
 # the session is dead whatever the interfaces say.
-LIVE_EVERY=6         # polls between checks (12 s; the daemon reports every 10 s)
-LIVE_STRIKES=3       # failed checks in a row before rebuilding (36 s)
+LIVE_EVERY=15        # polls between checks (30 s)
+LIVE_STRIKES=3       # failed checks in a row before rebuilding (90 s)
 live_tick=0
 live_stats=""
 live_tx=""
