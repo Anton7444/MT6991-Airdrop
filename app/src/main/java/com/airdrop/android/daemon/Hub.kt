@@ -1055,9 +1055,13 @@ object Hub {
                     val file = File(dir, name)
                     val source = direct[index]
                     if (source != null) {
-                        if (watch.identity == null) { directFiles += name to source; return@forEachIndexed }
-                        val linked = runCatching { android.system.Os.symlink(source, file.path); true }.getOrDefault(false)
-                        if (linked) { files += file; return@forEachIndexed }
+                        if (watch.identity == null) {
+                            // The daemon resolves links and takes only the owner's shared storage; others are copied.
+                            if (daemonReadsInPlace(source)) { directFiles += name to source; return@forEachIndexed }
+                        } else {
+                            val linked = runCatching { android.system.Os.symlink(source, file.path); true }.getOrDefault(false)
+                            if (linked) { files += file; return@forEachIndexed }
+                        }
                     }
                     val input = ctx.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
                     watch.preparation.copy(input, file) {

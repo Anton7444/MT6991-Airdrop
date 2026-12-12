@@ -595,7 +595,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix24-stable"
+    private const val BUILD = "fix25-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -658,29 +658,13 @@ object Island {
                 val directNames = i.getStringArrayListExtra("direct_names").orEmpty()
                 val directPaths = i.getStringArrayListExtra("direct_paths").orEmpty()
                 for ((name, target) in directNames.zip(directPaths)) {
-                    if (!com.airdrop.android.daemon.isMediaRootPath(target)) error("refusing a direct path outside shared storage")
+                    if (!com.airdrop.android.daemon.daemonReadsInPlace(target)) error("refusing a direct path outside shared storage")
                     val link = File(box, uniqueName(used, name))
                     android.system.Os.symlink(target, link.path)
                     paths += link.path
                 }
                 for (uri in uris) {
-                    val staged = stagedByApp(uri)
-                    if (staged != null) {
-                        // The app has already copied this file into its own cache and keeps it until the send
-                        // ends. The daemon runs as root and can read it there, so link to it instead of copying
-                        // it a second time; a large video otherwise waits for two full copies before /Ask.
-                        val link = File(box, uniqueName(used, staged.name))
-                        val linked = runCatching {
-                            android.system.Os.symlink(staged.path, link.path)
-                            android.system.Os.readlink(link.path) == staged.path
-                        }.getOrDefault(false)
-                        if (linked) {
-                            paths += link.path
-                            continue
-                        }
-                        // Keep the name reserved if the failed link could not be removed.
-                        if (link.delete()) used.remove(link.name.lowercase())
-                    }
+                    // Copied, not linked: the daemon resolves links and refuses anything in the app's own cache.
                     if (cancelled()) error("cancelled")
                     val f = File(box, uniqueName(used, nameOf(uri)))
                     val input = app.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
@@ -726,16 +710,6 @@ object Island {
         }
         return u.lastPathSegment?.substringAfterLast('/') ?: "shared-file"
     }
-
-    /**
-     * Where the app staged [u], if it is one of the app's own share URIs. Only `outgoing/<id>/<index>/<name>`
-     * under the app's cache is accepted; anything else is copied as before.
-     */
-    private fun stagedByApp(u: android.net.Uri): File? = runCatching {
-        if (u.scheme != "content" || u.authority != "$appPkg.sharefiles") return@runCatching null
-        val dataDir = module.moduleApplicationInfo.dataDir ?: return@runCatching null
-        com.airdrop.android.daemon.stagedPath(dataDir, u.pathSegments)
-    }.getOrNull()
 
     /** Distinct names inside one send: the daemon refuses two items with the same name. */
     internal fun uniqueName(used: MutableSet<String>, name: String): String {

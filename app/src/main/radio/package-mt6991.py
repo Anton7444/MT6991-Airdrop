@@ -79,6 +79,40 @@ def system_name_key(daemon: bytes) -> bytes:
             original[start : start + len(NAME_KEY_OLD)] = NAME_KEY_OLD
     return bytes(original)
 
+# Daemon::send canonicalizes every path (links resolved) and takes it only under
+# /data/data/com.coloros.oshare/cache/owly-send or /data/user/0/com.coloros.oshare/cache/owly-send.
+# The second root is the first one through its link, so it never matches a canonical path.
+# Pointing it at the owner's shared storage instead (the "/data/media/0" prefix of
+# "/data/media/0/Download/Owly", same page) and joining two empty parts lets a gallery file be
+# sent through a link, in place, instead of being copied first. File offset = vaddr - 0x400000.
+OUTBOX_SITES = (
+    (0x20C1DC, "00 b0 24 91", "00 44 1d 91"),  # add x0, x0, #0x92c ("/data/user/0") -> #0x751 ("/data/media/0")
+    (0x20C1E0, "81 01 80 52", "a1 01 80 52"),  # mov w1, #12 -> #13
+    (0x20C1EC, "43 02 80 52", "03 00 80 52"),  # mov w3, #18 ("com.coloros.oshare") -> #0
+    (0x20C208, "e3 01 80 52", "03 00 80 52"),  # mov w3, #15 ("cache/owly-send") -> #0
+)
+
+def shared_storage_outbox(daemon: bytes) -> bytes:
+    if daemon[0x665751 : 0x665751 + 13] != b"/data/media/0":
+        raise ValueError("Unexpected shared-storage string in the daemon")
+    patched = bytearray(daemon)
+    for offset, old, new in OUTBOX_SITES:
+        site = daemon[offset : offset + 4]
+        if site == bytes.fromhex(new):
+            continue
+        if site != bytes.fromhex(old):
+            raise ValueError(f"Unexpected outbox instruction at {offset:#x}")
+        patched[offset : offset + 4] = bytes.fromhex(new)
+    return bytes(patched)
+
+def private_outbox(daemon: bytes) -> bytes:
+    """The daemon as built, before shared_storage_outbox."""
+    original = bytearray(daemon)
+    for offset, old, new in OUTBOX_SITES:
+        if daemon[offset : offset + 4] == bytes.fromhex(new):
+            original[offset : offset + 4] = bytes.fromhex(old)
+    return bytes(original)
+
 def channel_six_daemon(daemon: bytes) -> bytes:
 
     sites = (
@@ -98,8 +132,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.17-mt6991",
-        "versionCode=116",
+        "version=1.0.18-mt6991",
+        "versionCode=117",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -155,7 +189,7 @@ def main() -> None:
     staged = asset.with_suffix(".zip.new")
     try:
         with ZipFile(asset) as old, ZipFile(staged, "w") as new:
-            daemon = own_name_key(stored_archives(restore_wifi_policy(unstored(system_name_key(old.read("owly"))))))
+            daemon = shared_storage_outbox(own_name_key(stored_archives(restore_wifi_policy(unstored(private_outbox(system_name_key(old.read("owly"))))))))
             for entry in old.infolist():
                 if entry.filename.startswith("profiles/6/"):
                     continue

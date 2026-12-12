@@ -96,17 +96,6 @@ internal class SendPreparation {
 }
 
 /**
- * The file behind one of the app's own share URIs (`content://<pkg>.sharefiles/outgoing/<id>/<index>/<name>`),
- * as `<dataDir>/cache/outgoing/<id>/<index>/<name>`. Anything else, or any segment that could leave that
- * directory, gives null.
- */
-internal fun stagedPath(dataDir: String, segments: List<String>): java.io.File? {
-    if (segments.size != 4 || segments[0] != "outgoing") return null
-    if (segments.any { it.isEmpty() || it == "." || it == ".." || '/' in it || '\u0000' in it }) return null
-    return java.io.File(dataDir, "cache/" + segments.joinToString("/"))
-}
-
-/**
  * Where root reads a shared-storage file that MediaStore reports at [data] (its `_data` column), or null.
  * Sending such a file by path skips the full copy into a cache before the first byte goes out: the
  * daemon and the identity helper run as root and read `/data/media/<user>/…` directly, in any mount
@@ -120,6 +109,12 @@ internal fun mediaRootPath(data: String?): String? {
     if (isMediaRootPath(data)) return data
     return null
 }
+
+/**
+ * Whether the daemon accepts a link to [path] in a send. It resolves every link and takes only files in the
+ * share app's send folder or, with the radio's patch, in the owner's shared storage (`/data/media/0/`).
+ */
+internal fun daemonReadsInPlace(path: String): Boolean = path.startsWith("/data/media/0/") && isMediaRootPath(path)
 
 /** Whether [path] is a file under `/data/media/<user>/` with no step that could leave it. */
 internal fun isMediaRootPath(path: String): Boolean =

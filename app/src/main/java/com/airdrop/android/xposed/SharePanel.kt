@@ -475,7 +475,8 @@ object SharePanel {
         if (uri.scheme != "content") return@runCatching null
         val data = info.data ?: return@runCatching null
         val size = info.size.takeIf { it > 0 } ?: return@runCatching null
-        val root = com.airdrop.android.daemon.mediaRootPath(data) ?: return@runCatching null
+        val root = com.airdrop.android.daemon.mediaRootPath(data)?.takeIf { com.airdrop.android.daemon.daemonReadsInPlace(it) }
+            ?: return@runCatching null
         val seen = File(data)
         root.takeIf { seen.isFile && seen.length() == size }
     }.getOrNull()
