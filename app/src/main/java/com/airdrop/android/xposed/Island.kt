@@ -142,6 +142,51 @@ object Island {
         if (!wantDiscover && !SharePanel.isScanning) client.send(Cmd.discover(false), ttlMs = 10_000L)
     }
 
+    /** The latest state of each outgoing send, for [keepAwakeWhileAsking]. */
+    private val askState = ConcurrentHashMap<String, SendState>()
+    private val keepingAwake = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Before it connects, the daemon builds the whole archive of what is sent: about 20 s for 2 GB. The
+     * iPhone answers discovery at once, then stops listening on its AirDrop port well before that, so the
+     * connection is refused ("Connection refused (os error 111)"). Small sends connect within a second or
+     * two and never meet this. While a send waits like that, keep the iPhone's AirDrop awake: a new BLE wake
+     * (fresh random bytes) and a fresh round of discovery every few seconds, until bytes start moving.
+     */
+    private fun keepAwakeWhileAsking(mac: String) {
+        if (!keepingAwake.add(mac)) return
+        Thread({
+            val t0 = System.currentTimeMillis()
+            var pulses = 0
+            try {
+                while (System.currentTimeMillis() - t0 < KEEP_AWAKE_MAX_MS) {
+                    try { Thread.sleep(KEEP_AWAKE_EVERY_MS) } catch (_: InterruptedException) { break }
+                    if (askState[mac] != SendState.Asking) break
+                    pulses++
+                    module.log(
+                        android.util.Log.INFO, Module.TAG,
+                        "keeping ${com.airdrop.android.daemon.Redact.mac(mac)} awake while the send is prepared " +
+                            "(${(System.currentTimeMillis() - t0) / 1000} s, last seen ${peerSeenAt[mac]?.let { "${(System.currentTimeMillis() - it) / 1000} s ago" } ?: "never"})",
+                        null,
+                    )
+                    runCatching { com.airdrop.android.ble.BleWakeAdvertiser.refresh("keeping the receiver awake") }
+                    client.send(Cmd.discover(false), ttlMs = 5_000L)
+                    try { Thread.sleep(300) } catch (_: InterruptedException) { }
+                    client.send(Cmd.discover(true), ttlMs = 5_000L)
+                }
+            } finally {
+                keepingAwake.remove(mac)
+                if (pulses > 0) {
+                    module.log(android.util.Log.INFO, Module.TAG, "send to ${com.airdrop.android.daemon.Redact.mac(mac)} left the wait as ${askState[mac]} after $pulses wake(s)", null)
+                    if (!wantDiscover && !SharePanel.isScanning && !discoveringForSwitch) client.send(Cmd.discover(false), ttlMs = 10_000L)
+                }
+            }
+        }, "airdrop-keep-awake").apply { isDaemon = true }.start()
+    }
+
+    private const val KEEP_AWAKE_EVERY_MS = 4_000L
+    private const val KEEP_AWAKE_MAX_MS = 120_000L
+
     fun abandonStepAside() {
         if (!yielded || sendTracks.isNotEmpty() || live.isNotEmpty()) return
         yielded = false
@@ -629,7 +674,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix28-stable"
+    private const val BUILD = "fix29-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -1129,6 +1174,8 @@ object Island {
                 is Event.Failed -> { keepUntil = 0; if (current == e.id) current = -1; if (live.remove(e.id) != null) { val c = card; if (c != null) c.failed(app) else show(stateIntent(S_FAILED)) } }
                 is Event.Transfer -> {
                     keepSession(TRANSFER_HOLD_MS)
+                    askState[e.out.mac] = e.out.state
+                    if (e.out.state == SendState.Asking) keepAwakeWhileAsking(e.out.mac)
                     runCatching { onSendEvent(e.out) }.onFailure { module.log(android.util.Log.WARN, Module.TAG, "send card update failed", it) }
                     maybeRestoreCoex()
                     val nowLog = System.currentTimeMillis()

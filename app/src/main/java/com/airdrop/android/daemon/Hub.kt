@@ -94,10 +94,32 @@ object Hub {
             DiagLog.i(TAG, "LSPosed: module known=${info.known} enabled=${info.enabled} scoped=${info.scoped}; granting")
             if (RadioInstaller.grantLsposed(ctx)) {
                 info = RadioInstaller.lsposed(ctx)
-                if (info.known && info.enabled && info.scoped) RadioInstaller.restartShareApp()
+                if (info.known && info.enabled && info.scoped) { markModuleLoaded(); RadioInstaller.restartShareApp() }
             }
         }
         _lsposed.value = info
+        if (info.known && info.enabled && info.scoped) reloadModuleAfterUpdate()
+    }
+
+    /**
+     * The share app keeps running the module code it loaded when it started: after an update of this app it
+     * goes on with the old version until it is restarted. Restart it once per installed version, but not
+     * while a transfer is under way.
+     */
+    private fun reloadModuleAfterUpdate() {
+        val version = com.airdrop.android.BuildConfig.VERSION_CODE
+        if (moduleLoadedPrefs().getInt("module_loaded_for", -1) == version) return
+        if (_outgoing.value.values.any { it.active } || _incoming.value.any { it.state == ReceiveState.Receiving }) return
+        DiagLog.i(TAG, "restarting the share app so it loads the module of this version ($version)")
+        markModuleLoaded()
+        RadioInstaller.restartShareApp()
+    }
+
+    private fun moduleLoadedPrefs() = ctx.getSharedPreferences("airdrop_module", android.content.Context.MODE_PRIVATE)
+
+    /** The share app was (re)started by this version: it runs this version's module. */
+    private fun markModuleLoaded() {
+        moduleLoadedPrefs().edit().putInt("module_loaded_for", com.airdrop.android.BuildConfig.VERSION_CODE).apply()
     }
 
     private val _moduleVersion = MutableStateFlow<String?>(null)
@@ -467,6 +489,7 @@ object Hub {
         _restartingShare.value = true
         try {
             DiagLog.i(TAG, "restarting the share app on request")
+            markModuleLoaded()
             RadioInstaller.restartShareApp()
             moduleAnswers(SHARE_WAKE_WAIT_MS)
             refreshLsposedNow()
@@ -839,6 +862,28 @@ object Hub {
                 .onFailure { DiagLog.w(TAG, "could not update send-rate marker", it) }
             lastFastMarkerUpdate = android.os.SystemClock.elapsedRealtime()
         }
+    }
+
+    private val wakeRefreshing = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * A large send waits about 20 s (2 GB) while the daemon builds its archive, and the iPhone stops listening
+     * long before it connects. Restart this process's BLE wake with fresh bytes every few seconds until the
+     * send moves on; the share module does the same for its own advertisement and renews discovery.
+     */
+    private fun refreshWakeWhileAsking(mac: String) {
+        if (!wakeRefreshing.add(mac)) return
+        Thread({
+            try {
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                while (android.os.SystemClock.elapsedRealtime() - t0 < 120_000L) {
+                    try { Thread.sleep(4_000L) } catch (_: InterruptedException) { break }
+                    val o = _outgoing.value[mac]
+                    if (o == null || o.state != SendState.Asking || o.sent > 0) break
+                    BleWakeAdvertiser.refresh("keeping the receiver awake")
+                }
+            } finally { wakeRefreshing.remove(mac) }
+        }, "airdrop-wake-refresh").apply { isDaemon = true }.start()
     }
 
     fun wakeReceiver(reason: String, holdMs: Long = 0) {
@@ -1470,6 +1515,7 @@ object Hub {
                 _outgoing.update { it + (out.mac to out) }
                 stats.send(out.mac, out, if (relayed) "module" else "daemon")
                 updateFastSendMarker()
+                if (out.state == SendState.Asking && out.sent == 0L) refreshWakeWhileAsking(out.mac)
                 if (!e.out.active) {
                     sendEndedAt[e.out.mac] = now
                     if (e.out.state == SendState.Delivered || e.out.state == SendState.Declined) presence.vouch(e.out.mac)
