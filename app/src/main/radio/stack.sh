@@ -7,7 +7,7 @@ STATE=/data/adb/owly/stack
 LOG=$STATE/radio.log
 CHAN=${WONDER_CHANNEL:-149}
 VENDOR=wlan_drv_gen4m_6991_6653
-PRIV_OFFSET=0x9b40
+
 
 mkdir -p "$STATE"
 log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG"; }
@@ -19,6 +19,11 @@ etc_is_intact() {
 }
 
 preflight() {
+case "$(uname -r)" in
+    6.6.118-android15-8-o-g958f1e2e0ae5-4k) ;;
+    *) echo 'Unsupported kernel. Requires 6.6.118-android15-8-o-g958f1e2e0ae5-4k'; exit 2 ;;
+esac
+
     [ "$(id -u)" = 0 ] || { echo 'need root'; return 2; }
     etc_is_intact || { echo '/system/etc is not intact; refusing to load'; return 1; }
     case "$(getprop ro.product.model)" in
@@ -29,52 +34,18 @@ preflight() {
 }
 
 load_shim() {
-    [ "$(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)" != 0 ] &&
-        echo 0 > /proc/sys/kernel/kptr_restrict 2>/dev/null
     sym=$(awk -v m="[$VENDOR]" '$3=="dhd_wonder_priv" && $4==m {print $1; exit}' /proc/kallsyms 2>/dev/null)
     case "$sym" in
         ''|0000000000000000) sym="" ;;
         *) priv="0x$sym"
            insmod "$KO/mtk_wonder_dev.ko" priv_addr="$priv" 2>>"$LOG" || {
                log "shim load failed"; echo "shim failed"; return 4; }
-           log "shim up, priv=$priv (dhd_wonder_priv from kallsyms)"
+           log "shim up"
            return 0 ;;
     esac
-    if [ "$(getprop ro.product.model)" != OPD2508 ]; then
-        log "dhd_wonder_priv not visible in kallsyms; refusing to guess its address on $(getprop ro.product.model)"
-        echo "gen4m priv symbol not found"
-        return 3
-    fi
-    rodata=$(cat "/sys/module/$VENDOR/sections/.rodata" 2>/dev/null)
-    case "$rodata" in
-        0x0000000000000000|"")
-            log "gen4m rodata unreadable; is $VENDOR loaded?"
-            echo "gen4m not ready"
-            return 3
-            ;;
-    esac
-    hex=${rodata#0x}
-    hi=${hex%????????}
-    lo=${hex#????????}
-    lo_hi=$(( 0x${lo%????} ))
-    lo_lo=$(( 0x${lo#????} + PRIV_OFFSET ))
-    if [ "$lo_lo" -gt 65535 ]; then
-        lo_hi=$(( lo_hi + 1 ))
-        lo_lo=$(( lo_lo - 65536 ))
-    fi
-    if [ "$lo_hi" -gt 65535 ]; then
-        hi=$(printf '%x' $(( 0x$hi + 1 )))
-        lo_hi=$(( lo_hi - 65536 ))
-    fi
-    priv="0x${hi}$(printf '%04x%04x' "$lo_hi" "$lo_lo")"
+    log "Required vendor symbol unavailable; skipping incompatible driver"
+    return 3
 
-    insmod "$KO/mtk_wonder_dev.ko" priv_addr="$priv" 2>>"$LOG" || {
-        log "shim load failed"
-        echo "shim failed"
-        return 4
-    }
-    log "shim up, priv=$priv"
-    return 0
 }
 
 rxhandler_stamp() {
@@ -218,6 +189,11 @@ do_down() {
 }
 
 case "${1:-status}" in
+    check)
+        preflight || exit $?
+        awk -v m="[$VENDOR]" '$3=="dhd_wonder_priv" && $4==m && $1 ~ /[1-9a-fA-F]/ {ok=1} END {exit !ok}' /proc/kallsyms ||
+            { echo 'Vendor driver information unavailable, leaving radio unchanged'; exit 3; }
+        ;;
     up)   do_up; exit $? ;;
     down) do_down; exit $? ;;
     status)

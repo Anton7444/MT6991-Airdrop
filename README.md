@@ -10,7 +10,7 @@ AirDrop for MediaTek MT6991 (Dimensity 9400+) OnePlus / OPPO devices. Send and r
 | OPPO Find X8s | PKT110 | Not tested on hardware |
 | OPPO Find X8s+ | PLB110 | Not tested on hardware |
 
-Requires root with `/data/adb/service.d` boot-script support, and LSPosed. Tested with iPhone only. The prebuilt kernel modules are built for kernel `6.6.118-android15-8` only.
+Requires root with `/data/adb/service.d` boot-script support, and LSPosed. Tested with iPhone only. The prebuilt kernel modules are built for kernel `6.6.118-android15-8-o-g958f1e2e0ae5-4k` only.
 
 ## How it works
 

@@ -11,7 +11,12 @@ done
 S=/data/adb/owly
 STATE=$S/stack
 LOG=$STATE/watch.log
-MARK=$STATE/watch-last
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id)
+MARK=$STATE/watch-last-uptime
+if [ "$(cat "$STATE/watch-boot" 2>/dev/null)" != "$BOOT_ID" ]; then
+    rm -f "$MARK" "$STATE/nudge-uptime"
+    echo "$BOOT_ID" > "$STATE/watch-boot"
+fi
 LOCK=$STATE/watch.pid
 DAEMON_LOG=$S/daemon.log
 
@@ -76,31 +81,22 @@ echo -1000 > /proc/$$/oom_score_adj 2>/dev/null
 
 mkdir -p "$STATE"
 log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG"; }
-now() { date +%s; }
+now() { cut -d. -f1 /proc/uptime; }
 
 SETMETHOD_FILE=$STATE/setmethod
 
-# TCP over AWDL sees the radio leave the channel many times a second. With the
-# defaults Linux treats those gaps as idle and drops back to slow start, and
-# caches the low window of a bad send for the next one to the same address. Both
-# are global settings, so they are applied only while AirDrop is on and the
-# previous values are put back afterwards (and by remove.sh).
+# Restore legacy TCP settings on upgrade. New installs keep the system defaults.
 TCP_SAVED=$STATE/tcp-saved
-TCP_KNOBS="tcp_slow_start_after_idle:0 tcp_no_metrics_save:1"
-tune_tcp() {
-    for kv in $TCP_KNOBS; do
-        k=${kv%%:*}; v=${kv#*:}; f=/proc/sys/net/ipv4/$k
-        [ -w "$f" ] || continue
-        grep -q "^$k " "$TCP_SAVED" 2>/dev/null || echo "$k $(cat "$f")" >> "$TCP_SAVED"
-        echo "$v" > "$f" 2>/dev/null
-    done
-}
 restore_tcp() {
     [ -f "$TCP_SAVED" ] || return 0
+    restore_failed=0
     while read -r k v; do
-        case "$k" in tcp_*) [ -n "$v" ] && echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null ;; esac
+        case "$k:$v" in
+            tcp_slow_start_after_idle:[01]|tcp_no_metrics_save:[01])
+                echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null || restore_failed=1 ;;
+        esac
     done < "$TCP_SAVED"
-    rm -f "$TCP_SAVED"
+    [ "$restore_failed" = 0 ] && rm -f "$TCP_SAVED"
 }
 
 set_state() {
@@ -379,8 +375,11 @@ app_gone_since=""
 app_removed() {
     [ "$(getprop sys.boot_completed)" = 1 ] || return 1
     [ -f "$MODDIR/bin/remove.sh" ] || return 1
-    [ -n "$(pm path android 2>/dev/null)" ] || return 1
-    [ -z "$(pm path --user 0 "$APP" 2>/dev/null)" ]
+    packages=$(pm list packages --user 0 2>&1) || return 1
+    echo "$packages" | grep -Fxq 'package:android' || return 1
+    echo "$packages" | grep -qv '^package:[a-zA-Z0-9_.]*$' && return 1
+    echo "$packages" | grep -Fxq "package:$APP"
+    [ "$?" = 1 ]
 }
 
 check_app() {
@@ -391,8 +390,9 @@ check_app() {
         [ -n "$app_gone_since" ] || app_gone_since=$t
         if [ $((t - app_gone_since)) -ge "$APP_GONE_AFTER" ]; then
             log "app $APP has been uninstalled; removing the service"
+            # Removal stops this watchdog. Do not wait for it or exit on a failed recheck.
             setsid sh "$MODDIR/bin/remove.sh" gone </dev/null >/dev/null 2>&1 &
-            exit 0
+            app_gone_since=""
         fi
     else
         app_gone_since=""
@@ -427,7 +427,7 @@ while true; do
             idle_start_at=$(now)
             start_owly
         fi
-        sleep "$POLL"
+        sleep 5
         continue
     fi
 
@@ -462,7 +462,7 @@ while true; do
     if [ "$was_wanted" != "yes" ]; then
         log "AirDrop wanted (oshare_state = 1); looking after the stack"
         was_wanted="yes"
-        tune_tcp
+        restore_tcp
         rm -f "$MARK"
         between_rounds=0
         reset_liveness
@@ -619,9 +619,9 @@ while true; do
             *)
                 rm -f "$STATE/session-up"
                 nudge_last=0
-                [ -f "$STATE/nudge-last" ] && nudge_last=$(cat "$STATE/nudge-last" 2>/dev/null)
+                [ -f "$STATE/nudge-uptime" ] && nudge_last=$(cat "$STATE/nudge-uptime" 2>/dev/null)
                 if [ $(( $(now) - ${nudge_last:-0} )) -ge "$MIN_GAP" ]; then
-                    echo "$(now)" > "$STATE/nudge-last"
+                    echo "$(now)" > "$STATE/nudge-uptime"
                     nudge_session
                 fi
                 ;;

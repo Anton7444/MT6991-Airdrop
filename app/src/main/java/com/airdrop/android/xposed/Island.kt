@@ -458,7 +458,7 @@ object Island {
         val text = i.getStringExtra("text").orEmpty()
         relay(org.json.JSONObject().put("ev", "transfer").put("mac", mac).put("state", "asking").toString())
         stager.execute {
-            val box = File(app.cacheDir, "owly-send/${System.currentTimeMillis()}").apply { mkdirs() }
+            val box = File(app.cacheDir, "owly-send/${java.util.UUID.randomUUID()}").apply { mkdirs() }
             val paths = ArrayList<String>()
             try {
                 val used = HashSet<String>()
@@ -469,9 +469,16 @@ object Island {
                         // ends. The daemon runs as root and can read it there, so link to it instead of copying
                         // it a second time; a large video otherwise waits for two full copies before /Ask.
                         val link = File(box, uniqueName(used, staged.name))
-                        android.system.Os.symlink(staged.path, link.path)
-                        paths += link.path
-                        continue
+                        val linked = runCatching {
+                            android.system.Os.symlink(staged.path, link.path)
+                            android.system.Os.readlink(link.path) == staged.path
+                        }.getOrDefault(false)
+                        if (linked) {
+                            paths += link.path
+                            continue
+                        }
+                        // Keep the name reserved if the failed link could not be removed.
+                        if (link.delete()) used.remove(link.name)
                     }
                     val f = File(box, uniqueName(used, nameOf(uri)))
                     val input = app.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")

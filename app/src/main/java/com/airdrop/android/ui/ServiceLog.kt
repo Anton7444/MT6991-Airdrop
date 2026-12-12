@@ -143,7 +143,7 @@ fun ServiceLogScreen(onClose: () -> Unit) {
                             IconButton(enabled = !saving, onClick = {
                                 saving = true
                                 scope.launch {
-                                    val path = withContext(Dispatchers.IO) { runCatching { RadioInstaller.saveReport() }.getOrNull() }
+                                    val path = withContext(Dispatchers.IO) { runCatching { RadioInstaller.saveReport(context) }.getOrNull() }
                                     saving = false
                                     android.widget.Toast.makeText(
                                         context,

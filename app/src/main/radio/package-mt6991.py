@@ -1,3 +1,4 @@
+import argparse
 import hashlib
 from copy import copy
 from pathlib import Path
@@ -69,8 +70,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.7-mt6991",
-        "versionCode=107",
+        "version=1.0.8-mt6991",
+        "versionCode=108",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -120,13 +121,19 @@ def strip_hash_comments(data: bytes) -> bytes:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compression", choices=("media", "native"), default="media",
+                        help="Use stored blocks for media or restore the bundled daemon default")
+    args = parser.parse_args()
     source = Path(__file__).resolve().parent
     # radio-install.sh / radio-remove.sh are generated into the APK by Gradle (syncRadioScripts).
     asset = source.parent / "assets" / "radio-mt6991.zip"
     staged = asset.with_suffix(".zip.new")
     try:
         with ZipFile(asset) as old, ZipFile(staged, "w") as new:
-            daemon = stored_archives(restore_wifi_policy(unstored(old.read("owly"))))
+            daemon = restore_wifi_policy(unstored(old.read("owly")))
+            if args.compression == "media":
+                daemon = stored_archives(daemon)
             for entry in old.infolist():
                 if entry.filename.startswith("profiles/6/"):
                     continue

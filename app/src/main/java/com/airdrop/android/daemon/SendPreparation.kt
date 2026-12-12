@@ -7,10 +7,34 @@ internal class SendPreparation {
     @Volatile var cancelled = false
         private set
 
-    @Synchronized fun cancel() { cancelled = true }
+    private val cancellation = lazy { android.os.CancellationSignal() }
+    val signal get() = cancellation.value
+    private var source: java.io.InputStream? = null
+
+    @Synchronized fun attach(input: java.io.InputStream) {
+        if (cancelled) {
+            input.close()
+            checkActive()
+        }
+        source = input
+    }
+
+    @Synchronized fun cancel() {
+        if (cancelled) return
+        cancelled = true
+        val input = source
+        source = null
+        if (dispatchedAt == null && (input != null || cancellation.isInitialized())) {
+            kotlin.concurrent.thread(name = "airdrop-cancel") {
+                runCatching { input?.close() }
+                if (cancellation.isInitialized()) signal.cancel()
+            }
+        }
+    }
 
     @Synchronized fun dispatch(now: Long, send: () -> Unit): Boolean {
         if (cancelled || dispatchedAt != null) return false
+        source = null
         dispatchedAt = now
         send()
         return true

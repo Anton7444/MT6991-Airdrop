@@ -83,12 +83,31 @@ object Received {
         val coll = android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val size = RadioInstaller.fileSize(src)
         if (size <= 0) return null
-        res.query(
+        // Only reuse a candidate when its actual contents match, including after a replacement.
+        val candidates = res.query(
             coll, arrayOf(android.provider.MediaStore.MediaColumns._ID),
-            "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${android.provider.MediaStore.MediaColumns.SIZE}=? AND " +
-                "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-            arrayOf(name, size.toString(), "Pictures/Owly%"), null,
-        )?.use { c -> if (c.moveToFirst()) return android.content.ContentUris.withAppendedId(coll, c.getLong(0)) }
+            "_display_name=? AND _size=? AND relative_path=? AND is_pending=0",
+            arrayOf(name, size.toString(), "Pictures/Owly/"), null,
+        )?.use { cursor ->
+            buildList { while (cursor.moveToNext()) add(android.content.ContentUris.withAppendedId(coll, cursor.getLong(0))) }
+        }.orEmpty()
+        if (candidates.isNotEmpty()) {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val sink = java.security.DigestOutputStream(object : java.io.OutputStream() {
+                override fun write(b: Int) {}
+                override fun write(b: ByteArray, off: Int, len: Int) {}
+            }, digest)
+            if (!RadioInstaller.catTo(src, sink)) return null
+            val expected = digest.digest()
+            for (candidate in candidates) {
+                digest.reset()
+                val matches = runCatching {
+                    res.openInputStream(candidate)?.use { it.copyTo(sink) } == size &&
+                        digest.digest().contentEquals(expected)
+                }.getOrDefault(false)
+                if (matches) return candidate
+            }
+        }
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -99,7 +118,7 @@ object Received {
         try {
             val ok = res.openOutputStream(uri)?.use { out -> RadioInstaller.catTo(src, out) } ?: false
             if (!ok) { res.delete(uri, null, null); return null }
-            res.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            check(res.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1)
         } catch (t: Throwable) {
             runCatching { res.delete(uri, null, null) }
             throw t

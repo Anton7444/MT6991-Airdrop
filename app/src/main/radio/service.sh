@@ -1,4 +1,8 @@
 #!/system/bin/sh
+case "$(uname -r)" in
+    6.6.118-android15-8-o-g958f1e2e0ae5-4k) ;;
+    *) echo 'Unsupported kernel. Requires 6.6.118-android15-8-o-g958f1e2e0ae5-4k'; exit 2 ;;
+esac
 cd "${0%/*}" || exit 1
 MODDIR=$PWD
 # Leave the cgroups of whatever started us (the app's root shell, when it is the

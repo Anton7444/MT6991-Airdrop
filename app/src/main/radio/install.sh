@@ -1,4 +1,11 @@
 #!/system/bin/sh
+case "$(uname -r)" in
+    6.6.118-android15-8-o-g958f1e2e0ae5-4k) ;;
+    *) echo 'Unsupported kernel. Requires 6.6.118-android15-8-o-g958f1e2e0ae5-4k'; exit 2 ;;
+esac
+# A process lock is released automatically on exit. Close fd 9 in child services.
+exec 9>/data/adb/.airdrop-install.lock
+flock -n 9 || { echo 'Radio maintenance busy or flock unavailable'; exit 1; }
 D=/data/adb/o13
 BOOT=/data/adb/service.d/airdrop-radio.sh
 STATE=/data/adb/owly/stack
@@ -53,7 +60,7 @@ stop_radio() {
 start_radio() {
     # service.sh otherwise skips stack bring-up after a same-boot reinstall.
     rm -f "$STATE/stack-boot"
-    sh "$D/service.sh" >"$LOG" 2>&1 &
+    sh "$D/service.sh" 9>&- >"$LOG" 2>&1 &
 }
 finish() {
     rc=$?
@@ -86,6 +93,8 @@ sed -i "s/^country = .*/country = \"$COUNTRY\"/" "$STAGE/etc/radio.toml" || exit
 printf '%s\n' "$ORIGINAL" > "$STAGE/share-original" || exit 1
 printf '%s\n' com.owly.android > "$STAGE/.airdrop-owned" || exit 1
 mkdir -p "${BOOT%/*}" "${LOG%/*}" || exit 1
+# Check compatibility before creating boot backups or stopping a working radio.
+sh "$STAGE/bin/stack.sh" check || exit 1
 if [ -e "$BOOT" ]; then cp -p "$BOOT" "$BOOT_BACKUP" || exit 1; HAD_BOOT=1; fi
 cp "$BOOT_SOURCE" "$BOOT_NEW" && chmod 755 "$BOOT_NEW" || exit 1
 STOPPED=1
@@ -103,6 +112,16 @@ i=0
 while [ "$i" -lt 45 ]; do
     if pidof owly >/dev/null 2>&1 && grep -q 'owly-android' /proc/net/unix; then
         COMMITTED=1
+        # Only prune a previously recorded, owned backup after a successful upgrade.
+        if [ "$HAD_INSTALL" = 1 ]; then
+            old=$(cat "$BACKUP/.previous-install" 2>/dev/null)
+            if echo "$old" | grep -Eq '^[0-9]+[.][0-9]+$' &&
+                [ "$old" != "$STAMP" ] && [ ! -L "$D.old.$old" ] &&
+                [ "$(cat "$D.old.$old/.airdrop-owned" 2>/dev/null)" = com.owly.android ]; then
+                rm -rf "$D.old.$old" && rm -f "$D.boot-old.$old"
+            fi
+            echo "$STAMP" > "$D/.previous-install"
+        fi
         echo SKY_OK
         exit 0
     fi

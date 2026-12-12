@@ -275,7 +275,7 @@ object Hub {
 
     @Volatile private var startedAt = 0L
     @Volatile private var startAttempts = 0
-    @Volatile private var lastSupervised = System.currentTimeMillis()
+    @Volatile private var lastSupervised = android.os.SystemClock.elapsedRealtime()
 
     private fun healthPass() {
         val root = _rootOk.value.takeIf { it == true } ?: RadioInstaller.hasRoot().also { _rootOk.value = it }
@@ -287,7 +287,7 @@ object Hub {
             else { _health.value = Health.NotInstalled; return }
         }
 
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         if (!_connected.value) {
             // The watchdog rebuilds the stack by itself, and a toggle asks it for a full rebuild. Starting
             // the service on top of that runs two bring-ups at once, which fail each other and turn a few
@@ -353,7 +353,8 @@ object Hub {
     /** Restarts the AirDrop session when it has gone stale, or as idle insurance; see [SessionGuard]. */
     private fun guardSession() {
         if (!_airdrop.value || !_connected.value || !_status.value.on) return
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
+        val wall = System.currentTimeMillis()
         // Our own search for iPhones (the share panel) and our own sends also bring iPhone data in, with no
         // lookup from the iPhone to answer; that is not a stale session.
         val searching = _discovering.value || (panelSearching && now - lastPeersAt < 10 * 60_000L) || now - lastPeersAt < SEARCH_QUIET_MS || now - lastOutgoingAt < SEARCH_QUIET_MS
@@ -361,13 +362,13 @@ object Hub {
             _outgoing.value.values.any { it.active }
         val snap = SessionGuard.parse(RadioInstaller.daemonLogTail())
         val up = snap.sessionUpAt ?: return
-        val (flowing, sinceData) = SessionGuard.dataFlow(snap.rxSamples, now)
+        val (flowing, sinceData) = SessionGuard.dataFlow(snap.rxSamples, wall)
         val action = SessionGuard.decide(
             busy = busy,
-            sessionAgeMs = now - up,
+            sessionAgeMs = wall - up,
             sinceRefreshMs = now - lastSessionRefresh,
             dataSinceMs = flowing,
-            sinceSeenMs = snap.lastSeenAt?.let { now - it },
+            sinceSeenMs = snap.lastSeenAt?.let { wall - it },
             sinceDataMs = sinceData,
         )
         if (action == SessionGuard.Action.None) return
@@ -393,8 +394,8 @@ object Hub {
     private fun moduleAnswers(waitMs: Long = PING_WAIT_MS): Boolean {
         pingModule()
         val sent = pingSentAt
-        val until = System.currentTimeMillis() + waitMs
-        while (System.currentTimeMillis() < until) {
+        val until = android.os.SystemClock.elapsedRealtime() + waitMs
+        while (android.os.SystemClock.elapsedRealtime() < until) {
             if (moduleSeenAt >= sent) return true
             Thread.sleep(100)
         }
@@ -426,11 +427,14 @@ object Hub {
     private const val INCOMING_ASK_MS = 5 * 60_000L
 
     @Synchronized private fun checkWatches() {
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         for ((mac, w) in sendWatches) {
             val cur = _outgoing.value[mac]
             if (cur == null || !cur.active) { sendWatches.remove(mac)?.preparation?.cancel(); continue }
-            if (w.preparation.dispatchedAt == null) continue
+            if (w.preparation.dispatchedAt == null) {
+                if (now - w.lastEventAt > 90_000L) failSend(mac, ctx.getString(R.string.err_stalled))
+                continue
+            }
             when (Watchdog.sendTimeout(cur.state, w.acked, now - w.lastEventAt)) {
                 Watchdog.SendTimeout.NoResponse -> failSend(mac, ctx.getString(R.string.err_send_noresponse))
                 Watchdog.SendTimeout.NoAnswer -> failSend(mac, ctx.getString(R.string.err_no_answer))
@@ -470,7 +474,7 @@ object Hub {
 
     @Synchronized private fun failSend(mac: String, why: String) {
         Log.w(TAG, "send to $mac failed: $why")
-        cancelledAt[mac] = System.currentTimeMillis()
+        cancelledAt[mac] = android.os.SystemClock.elapsedRealtime()
         sendWatches.remove(mac)?.preparation?.cancel()
         askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
         BleWakeAdvertiser.stop(wakeFor(mac))
@@ -484,7 +488,7 @@ object Hub {
         File(ctx.cacheDir, "outgoing").listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.deleteRecursively() }
     }
 
-    @Volatile private var lastSeenAt = System.currentTimeMillis()
+    @Volatile private var lastSeenAt = android.os.SystemClock.elapsedRealtime()
 
     private const val SUPERVISE_GAP_MS = 3 * 60_000L
     private const val TAG = "AirDrop"
@@ -499,7 +503,7 @@ object Hub {
     private val prefs get() = ctx.getSharedPreferences("airdrop", Context.MODE_PRIVATE)
 
     fun setAirDrop(on: Boolean) {
-        lastToggleAt = System.currentTimeMillis()
+        lastToggleAt = android.os.SystemClock.elapsedRealtime()
         _airdrop.value = on
         prefs.edit().putBoolean(AIRDROP_KEY, on).apply()
         if (!on) discover(false)
@@ -536,7 +540,7 @@ object Hub {
 
     /** Wakes the module: thaws the share app if it is frozen and makes it re-check its daemon connection. */
     private fun pingModule() {
-        pingSentAt = System.currentTimeMillis()
+        pingSentAt = android.os.SystemClock.elapsedRealtime()
         askModule(Intent().putExtra("cmd", "ping"))
     }
 
@@ -548,7 +552,7 @@ object Hub {
      */
     @Volatile private var moduleSeenAt = 0L
 
-    private fun moduleAlive(withinMs: Long = MODULE_ALIVE_MS) = System.currentTimeMillis() - moduleSeenAt < withinMs
+    private fun moduleAlive(withinMs: Long = MODULE_ALIVE_MS) = moduleSeenAt != 0L && android.os.SystemClock.elapsedRealtime() - moduleSeenAt < withinMs
 
     private const val MODULE_ALIVE_MS = 60_000L
 
@@ -556,7 +560,7 @@ object Hub {
 
     fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
         if (on) wakeReceiver(wake) else sleepReceiver(wake)
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         if (on == lastDiscoverOn && now - lastDiscoverAt < DISCOVER_GAP_MS) return
         lastDiscoverAt = now
         lastDiscoverOn = on
@@ -589,10 +593,10 @@ object Hub {
         if (!sending) {
             marker.delete()
             lastFastMarkerUpdate = 0L
-        } else if (System.currentTimeMillis() - lastFastMarkerUpdate >= 5_000L || !marker.exists()) {
+        } else if (android.os.SystemClock.elapsedRealtime() - lastFastMarkerUpdate >= 5_000L || !marker.exists()) {
             runCatching { marker.writeText("sending\n") }
                 .onFailure { Log.w(TAG, "could not update send-rate marker", it) }
-            lastFastMarkerUpdate = System.currentTimeMillis()
+            lastFastMarkerUpdate = android.os.SystemClock.elapsedRealtime()
         }
     }
 
@@ -612,7 +616,7 @@ object Hub {
     fun answer(id: Long, accept: Boolean) {
         sendAnswer(id, accept)
         askedAt.remove(id)
-        if (accept) recvWatches[id] = RecvWatch(System.currentTimeMillis())
+        if (accept) recvWatches[id] = RecvWatch(android.os.SystemClock.elapsedRealtime())
         _incoming.update { l ->
             l.map {
                 if (it.id != id) it
@@ -638,7 +642,7 @@ object Hub {
         sendWatches.remove(mac)?.preparation?.cancel()
         BleWakeAdvertiser.stop(wakeFor(mac))
         askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
-        cancelledAt[mac] = System.currentTimeMillis()
+        cancelledAt[mac] = android.os.SystemClock.elapsedRealtime()
         _outgoing.update { m -> if (m[mac]?.active == true) m + (mac to Outgoing(mac, SendState.Cancelled)) else m }
         stagedOutgoing.remove(mac)?.deleteRecursively()
         updateFastSendMarker()
@@ -667,28 +671,40 @@ object Hub {
                 uri = uris.lastOrNull()?.toString(),
                 url = t.takeIf(::isWebUrl),
                 at = System.currentTimeMillis(),
-                mime = uris.lastOrNull()?.let { u -> runCatching { ctx.contentResolver.getType(u) }.getOrNull() },
             ))
         }
         _outgoing.update { it + (mac to Outgoing(mac, SendState.Asking)) }
         wakeReceiver(wakeFor(mac))
-        val watch = SendWatch(0L)
+        val watch = SendWatch(android.os.SystemClock.elapsedRealtime())
         sendWatches[mac] = watch
         dispatchSend(mac, uris, t, watch)
+    }
+
+    private class LowStorage : java.io.IOException()
+
+    private fun checkSpace(bytes: Long) {
+        if (bytes > ctx.cacheDir.usableSpace - 64L * 1024 * 1024) throw LowStorage()
     }
 
     private fun dispatchSend(mac: String, uris: List<Uri>, t: String, watch: SendWatch) {
         Thread({
             val box = File(ctx.cacheDir, "outgoing/${UUID.randomUUID()}")
             try {
+                val mime = uris.lastOrNull()?.let { runCatching { ctx.contentResolver.getType(it) }.getOrNull() }
                 val staged = uris.mapIndexed { index, uri ->
                     watch.preparation.checkActive()
-                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null, watch.preparation.signal)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val size = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                            if (size >= 0 && !cursor.isNull(size)) checkSpace(cursor.getLong(size))
+                            cursor.getString(0)
+                        } else null
                     }.orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "shared-file" }
                     val dir = File(box, index.toString()).apply { mkdirs() }
                     val file = File(dir, name)
                     val input = ctx.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
+                    watch.preparation.attach(input)
+                    var unchecked = 0L
                     input.use { source -> file.outputStream().use { output ->
                         val buffer = ByteArray(COPY_BUFFER)
                         while (true) {
@@ -696,7 +712,13 @@ object Hub {
                             val count = source.read(buffer)
                             if (count < 0) break
                             watch.preparation.checkActive()
+                            if (unchecked < count) {
+                                checkSpace(count.toLong())
+                                unchecked = 4L * 1024 * 1024
+                            }
                             output.write(buffer, 0, count)
+                            unchecked -= count
+                            watch.lastEventAt = android.os.SystemClock.elapsedRealtime()
                         }
                     } }
                     FileProvider.getUriForFile(ctx, "${ctx.packageName}.sharefiles", file)
@@ -714,8 +736,9 @@ object Hub {
                         box.deleteRecursively()
                         return@Thread
                     }
-                    val published = watch.preparation.dispatch(System.currentTimeMillis()) {
+                    val published = watch.preparation.dispatch(android.os.SystemClock.elapsedRealtime()) {
                         watch.lastEventAt = watch.preparation.dispatchedAt!!
+                        _sent.update { items -> items[mac]?.let { items + (mac to it.copy(mime = mime)) } ?: items }
                         stagedOutgoing.put(mac, box)?.deleteRecursively()
                         askModule(i)
                     }
@@ -728,7 +751,7 @@ object Hub {
                         Log.w(TAG, "could not prepare outgoing files", e)
                         sendWatches.remove(mac)?.preparation?.cancel()
                         stagedOutgoing.remove(mac, box)
-                        _outgoing.update { it + (mac to Outgoing(mac, SendState.Failed, error = ctx.getString(R.string.err_read_file))) }
+                        _outgoing.update { it + (mac to Outgoing(mac, SendState.Failed, error = ctx.getString(if (e is LowStorage) R.string.err_space else R.string.err_read_file))) }
                         sleepReceiver(wakeFor(mac))
                     }
                 }
@@ -745,13 +768,13 @@ object Hub {
     }
 
     fun onRelay(json: String) {
-        moduleSeenAt = System.currentTimeMillis()
+        moduleSeenAt = android.os.SystemClock.elapsedRealtime()
         runCatching {
             val o = JSONObject(json)
             if (o.optString("ev") == "pong") return
             if (o.optString("ev") == "search") {
                 panelSearching = o.optBoolean("on")
-                lastPeersAt = System.currentTimeMillis()
+                lastPeersAt = android.os.SystemClock.elapsedRealtime()
                 return
             }
             onEvent(parseEvent(o), relayed = true)
@@ -764,7 +787,7 @@ object Hub {
         val generation = ++linkGeneration // only the reader thread calls this
         if (up) {
             _connected.value = true
-            lastSeenAt = System.currentTimeMillis()
+            lastSeenAt = android.os.SystemClock.elapsedRealtime()
             markRadioInstalled()
             pushPolicy()
             if (_discovering.value) askDiscover(true)
@@ -809,7 +832,7 @@ object Hub {
      * back to "contacts only" by itself, which silently takes AirDrop off the air while the switch stays on.
      */
     private fun keepMode(st: Event.Status) {
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         while (modeFixes.isNotEmpty() && now - modeFixes.first() > ShareMode.FIX_WINDOW_MS) modeFixes.removeFirst()
         val odd = if (modeOddSince == 0L) null else now - modeOddSince
         when (ShareMode.decide(_airdrop.value, st.share, odd, now - lastToggleAt, modeFixes.size)) {
@@ -843,11 +866,11 @@ object Hub {
 
     private fun onEvent(e: Event, relayed: Boolean = false) {
         when (e) {
-            is Event.Peers -> lastPeersAt = System.currentTimeMillis()
-            is Event.Transfer -> lastOutgoingAt = System.currentTimeMillis()
+            is Event.Peers -> lastPeersAt = android.os.SystemClock.elapsedRealtime()
+            is Event.Transfer -> lastOutgoingAt = android.os.SystemClock.elapsedRealtime()
             else -> Unit
         }
-        lastSeenAt = System.currentTimeMillis()
+        lastSeenAt = android.os.SystemClock.elapsedRealtime()
         when (e) {
             is Event.Peers -> {
                 if (e.peers.size != _peers.value.size || e.peers != _peers.value) {
@@ -858,10 +881,10 @@ object Hub {
             is Event.Transfer -> synchronized(this) {
                 if (cancelledAt.containsKey(e.out.mac) && !sendWatches.containsKey(e.out.mac)) return
                 if (sendWatches[e.out.mac]?.preparation?.dispatchedAt == null && sendWatches.containsKey(e.out.mac)) return
-                sendWatches[e.out.mac]?.let { w -> w.lastEventAt = System.currentTimeMillis(); w.acked = true }
+                sendWatches[e.out.mac]?.let { w -> w.lastEventAt = android.os.SystemClock.elapsedRealtime(); w.acked = true }
                 val before = _outgoing.value[e.out.mac]
                 if (before != null && !before.active && e.out.state == SendState.Asking) return
-                val now = System.currentTimeMillis()
+                val now = android.os.SystemClock.elapsedRealtime()
                 if (e.out.active && now - (cancelledAt[e.out.mac] ?: 0L) < 4_000L) return
                 var out = e.out
                 if (out.state == SendState.Sending) {
@@ -892,13 +915,13 @@ object Hub {
                 // Heard here first: the share app may be frozen with the same request sitting unread in its
                 // socket. Wake it now so the system card comes up together with this notification.
                 if (!relayed && askedAt[e.incoming.id] == null) pingModule()
-                askedAt.putIfAbsent(e.incoming.id, System.currentTimeMillis())
+                askedAt.putIfAbsent(e.incoming.id, android.os.SystemClock.elapsedRealtime())
                 _incoming.update { listOf(e.incoming) + it.filterNot { i -> i.id == e.incoming.id } }
                 Notifier.ask(e.incoming)
             }
             is Event.Receiving -> {
                 if (hasEnded(e.id)) return
-                val now = System.currentTimeMillis()
+                val now = android.os.SystemClock.elapsedRealtime()
                 val speed = meter("in:${e.id}").update(now, e.received)
                 // Accepted on the system card, or before this process existed: there is no entry yet.
                 recvWatches.getOrPut(e.id) { RecvWatch(now) }.lastActivityAt = now

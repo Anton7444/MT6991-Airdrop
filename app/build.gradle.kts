@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -12,8 +14,8 @@ android {
         applicationId = "com.owly.android"
         minSdk = 31
         targetSdk = 35
-        versionCode = 107
-        versionName = "1.0.7-mt6991"
+        versionCode = 108
+        versionName = "1.0.8-mt6991"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -69,3 +71,31 @@ dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     implementation("org.luckypray:dexkit:2.0.7")
 }
+
+// Verify the same payload used by the APK, including builds outside GitHub Actions.
+val verifyRadioAssets by tasks.registering {
+    val radio = layout.projectDirectory.dir("src/main/radio")
+    val archive = layout.projectDirectory.file("src/main/assets/radio-mt6991.zip")
+    inputs.dir(radio)
+    inputs.file(archive)
+    doLast {
+        ZipFile(archive.asFile).use { zip ->
+            val sources = mapOf(
+                "service.sh" to "service.sh",
+                "bin/stack.sh" to "stack.sh",
+                "bin/remove.sh" to "remove.sh",
+                "bin/owly-watch.sh" to "owly-watch.sh",
+                "bin/speed-watch.sh" to "speed-watch.sh",
+                "bin/speed-vcmd" to "speed-vcmd.bin",
+            )
+            for ((name, source) in sources) {
+                val entry = checkNotNull(zip.getEntry(name)) { "Missing radio asset: $name" }
+                val contents = zip.getInputStream(entry).use { it.readBytes() }
+                check(contents.contentEquals(radio.file(source).asFile.readBytes())) {
+                    "Stale $name. Run python3 app/src/main/radio/package-mt6991.py"
+                }
+            }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(verifyRadioAssets) }
