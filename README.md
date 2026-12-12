@@ -16,7 +16,7 @@ Requires root with `/data/adb/service.d` boot-script support, and LSPosed. Teste
 
 - A root service in `/data/adb/o13` loads the `wonder` and `mtk_wonder_dev` kernel modules, brings up the AWDL interface and runs the `owly` daemon. A watchdog keeps it healthy; a second script tunes the transmit rate during transfers.
 - The app is also an LSPosed module scoped to the system share app (`com.coloros.oshare`). It adds the AirDrop target to the share panel, shows live activity cards for sending and receiving, and relays real progress.
-- By default AirDrop runs beside Wi-Fi without slowing it: with Wi-Fi on a 5 GHz channel other than 149 it waits on 2.4 GHz channel 6, otherwise it uses 5 GHz channel 149. Settings show both channels and can pin AirDrop to one. The optional "Faster sends" moves a send of 100 MB or more to 149 and pauses Wi-Fi until it is done (not while Wi-Fi is in use).
+- By default AirDrop runs beside Wi-Fi without slowing it: with Wi-Fi on a 5 GHz channel other than 149 it waits on 2.4 GHz channel 6, otherwise it uses 5 GHz channel 149. Settings show both channels and can pin AirDrop to one. The optional "Faster sends" moves a send of 100 MB or more to 149 and pauses Wi-Fi until it is done (not while Wi-Fi is in use). If Wi-Fi ends up on 2.4 GHz while its network is also on 5 GHz with a good signal, AirDrop moves to channel 6 and Wi-Fi reconnects once so it gets 5 GHz back.
 - Received files go to `Download/AirDrop`; Settings can send photos and videos and other files to folders of your choice. The AirDrop name can differ from the device name.
 - Removing the app removes the service: the watchdog notices the package is gone and cleans up after 90 seconds. The in-app Remove service button does the same immediately.
 

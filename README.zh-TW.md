@@ -16,7 +16,7 @@
 
 - 位於 `/data/adb/o13` 的 Root 服務會載入 `wonder` 與 `mtk_wonder_dev` 核心模組、建立 AWDL 介面並執行 `owly` 守護程式。看門狗負責讓它保持正常，另一支腳本會在傳輸時調整傳送速率。
 - App 同時也是 LSPosed 模組，作用範圍是系統分享程式（`com.coloros.oshare`）。它會在分享面板加入 AirDrop 選項、顯示收發的即時活動卡片，並回報真實進度。
-- 預設情況下 AirDrop 與 Wi-Fi 並行，不會拖慢 Wi-Fi：Wi-Fi 在 149 以外的 5 GHz 頻道時，AirDrop 在 2.4 GHz 頻道 6 待命，其他情況使用 5 GHz 頻道 149。設定中會顯示兩邊的頻道，也可以固定 AirDrop 的頻道。選用的「傳送時加速」會把 100 MB 以上的傳送切到 149，期間暫停 Wi-Fi（Wi-Fi 使用中時不切換）。
+- 預設情況下 AirDrop 與 Wi-Fi 並行，不會拖慢 Wi-Fi：Wi-Fi 在 149 以外的 5 GHz 頻道時，AirDrop 在 2.4 GHz 頻道 6 待命，其他情況使用 5 GHz 頻道 149。設定中會顯示兩邊的頻道，也可以固定 AirDrop 的頻道。選用的「傳送時加速」會把 100 MB 以上的傳送切到 149，期間暫停 Wi-Fi（Wi-Fi 使用中時不切換）。如果 Wi-Fi 停在 2.4 GHz，而同一網路的 5 GHz 訊號良好，AirDrop 會改到頻道 6，並讓 Wi-Fi 重新連線一次，把 5 GHz 還給 Wi-Fi。
 - 接收的檔案存到 `Download/AirDrop`；設定中可以把照片影片和其他檔案分別存到自選資料夾。AirDrop 名稱可以和裝置名稱不同。
 - 移除 App 就會移除服務：看門狗發現套件不見後，會在 90 秒後自動清理。App 內的「移除服務」按鈕則會立即清理。
 

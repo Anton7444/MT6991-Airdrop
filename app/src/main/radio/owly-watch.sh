@@ -327,6 +327,90 @@ light_rebuild() {
         [ "$(rx_nodrv)" = 0 ]
 }
 
+# --- Giving 5 GHz back to Wi-Fi ----------------------------------------------
+# Wi-Fi that (re)connects while AirDrop holds 149 finds the chip's 5 GHz side
+# taken and joins the network on 2.4 GHz. The rule above then keeps AirDrop on
+# 149 ("Wi-Fi on 2.4 -> 149"), and with a strong signal Android never moves
+# Wi-Fi back, so it stays on slow 2.4 GHz for good. When the same network is
+# heard on 5 GHz with a good signal, free 5 GHz (AirDrop to 6) and reconnect
+# Wi-Fi once; it then picks 5 GHz and AirDrop settles beside it on 6.
+RECLAIM_MARK=$STATE/reclaiming
+RECLAIM_MIN_RSSI=-70
+RECLAIM_AFTER=60      # seconds on 2.4 GHz before acting (not mid-connect)
+reclaim_next=0
+reclaim_fails=0
+on24_since=""
+wifi_ssid() {
+    st=$(cmd wifi status 2>/dev/null)
+    ssid=$(printf '%s\n' "$st" | sed -n 's/.*connected to "\(.*\)".*/\1/p' | head -n 1)
+    [ -n "$ssid" ] || ssid=$(printf '%s\n' "$st" | sed -n 's/.*SSID: "\([^"]*\)".*/\1/p' | head -n 1)
+    printf '%s' "$ssid"
+}
+# The strongest 5 GHz signal of network $1 in the latest scan, or nothing.
+best_5g_rssi() {
+    cmd wifi list-scan-results 2>/dev/null | awk -v s="$1" '
+        $1 ~ /^[0-9a-fA-F:]+$/ && length($1) == 17 && index($0, s) {
+            f = $2; gsub(/[^0-9]/, "", f); r = $3; gsub(/[^-0-9]/, "", r)
+            if (f + 0 >= 5000 && f + 0 < 5900 && r != "" && (best == "" || r + 0 > best + 0)) best = r
+        }
+        END { if (best != "") print best }'
+}
+reclaim_due() {
+    case "$(wifi_freq)" in
+        2[0-9][0-9][0-9]) [ -n "$on24_since" ] || on24_since=$(now) ;;
+        *) on24_since=""; return 1 ;;
+    esac
+    [ $(( $(now) - on24_since )) -ge "$RECLAIM_AFTER" ] || return 1
+    [ "$(now)" -ge "$reclaim_next" ] || return 1
+    # A 149 pin asks for 5 GHz on purpose; a fast send has Wi-Fi paused on purpose.
+    [ "$(cat "$S/channel-pin" 2>/dev/null)" = 149 ] && return 1
+    [ -f "$S/coex-on" ] || return 1
+    [ -x "$PROFILE_6" ] || return 1
+    airdrop_connection_open && return 1
+    ssid=$(wifi_ssid)
+    rssi=""
+    [ -n "$ssid" ] && rssi=$(best_5g_rssi "$ssid")
+    if [ -z "$rssi" ] || [ "$rssi" -lt "$RECLAIM_MIN_RSSI" ] 2>/dev/null; then
+        reclaim_next=$(( $(now) + 120 ))   # look again later, without asking every poll
+        return 1
+    fi
+    RECLAIM_RSSI=$rssi
+    return 0
+}
+reclaim_5g() {
+    log "Wi-Fi is on 2.4 GHz but its network is on 5 GHz at ${RECLAIM_RSSI} dBm; freeing 5 GHz and reconnecting Wi-Fi"
+    stop_owly || { reclaim_next=$(( $(now) + 300 )); return 1; }
+    CH=6
+    : > "$RECLAIM_MARK"
+    svc wifi disable 2>/dev/null
+    sleep 3
+    svc wifi enable 2>/dev/null
+    i=0; f=""
+    while [ "$i" -lt 30 ]; do
+        sleep 1
+        f=$(wifi_freq)
+        [ -n "$f" ] && break
+        i=$((i + 1))
+    done
+    rm -f "$RECLAIM_MARK"
+    case "$f" in
+        5[0-8][0-9][0-9])
+            log "Wi-Fi is back on 5 GHz ($f MHz)"
+            reclaim_fails=0; reclaim_next=$(( $(now) + 600 )) ;;
+        *)
+            # The router itself may steer this device to 2.4 GHz: back off rather than drop Wi-Fi hourly.
+            reclaim_fails=$((reclaim_fails + 1))
+            back=3600; [ "$reclaim_fails" -ge 2 ] && back=21600
+            log "Wi-Fi came back on ${f:-no network yet}; not trying again for $((back / 3600)) h"
+            reclaim_next=$(( $(now) + back )) ;;
+    esac
+    on24_since=""
+    CH=$(preferred_channel)
+    previous_channel=$CH
+    idle_start_at=0
+    rm -f "$MARK"
+}
+
 heavy_rebuild() {
     WONDER_CHANNEL=$CH sh "$MODDIR/bin/stack.sh" up >> "$LOG" 2>&1 || return 1
     return 0
@@ -344,6 +428,12 @@ clear_awdl() {
         iw dev awdl0 del 2>/dev/null
     fi
 }
+
+# Killed between turning Wi-Fi off and on again: turn it back on.
+if [ -f "$RECLAIM_MARK" ]; then
+    rm -f "$RECLAIM_MARK"
+    svc wifi enable 2>/dev/null
+fi
 
 CH=$(preferred_channel)
 for daemon_pid in $(pidof owly); do
@@ -491,6 +581,12 @@ while true; do
             idle_start_at=0
             log "coexistence is $coex; AirDrop channel $CH"
         fi
+    fi
+
+    if reclaim_due; then
+        reclaim_5g
+        sleep "$POLL"
+        continue
     fi
 
     if [ "$coex" = off ] && [ "$(settings get global wifi_on 2>/dev/null)" = 1 ] &&
