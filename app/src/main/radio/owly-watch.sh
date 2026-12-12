@@ -336,7 +336,7 @@ light_rebuild() {
 # Wi-Fi once; it then picks 5 GHz and AirDrop settles beside it on 6.
 RECLAIM_MARK=$STATE/reclaiming
 RECLAIM_MIN_RSSI=-70
-RECLAIM_AFTER=60      # seconds on 2.4 GHz before acting (not mid-connect)
+RECLAIM_AFTER=20      # seconds on 2.4 GHz before acting (not mid-connect)
 reclaim_next=0
 reclaim_fails=0
 on24_since=""
@@ -381,6 +381,13 @@ reclaim_5g() {
     log "Wi-Fi is on 2.4 GHz but its network is on 5 GHz at ${RECLAIM_RSSI} dBm; freeing 5 GHz and reconnecting Wi-Fi"
     stop_owly || { reclaim_next=$(( $(now) + 300 )); return 1; }
     CH=6
+    # Stopping the daemon is not enough: its interfaces stay tuned to 149 and keep
+    # the chip's 5 GHz side, and Wi-Fi rejoins on 2.4 GHz again. Move them to 6 (or
+    # take them down) before Wi-Fi reconnects; the loop below rebuilds on 6.
+    clear_awdl
+    if [ -e /sys/class/net/wonder0 ]; then
+        iw dev wonder0 set channel 6 2>>"$LOG" || ip link set wonder0 down 2>>"$LOG"
+    fi
     : > "$RECLAIM_MARK"
     svc wifi disable 2>/dev/null
     sleep 3
