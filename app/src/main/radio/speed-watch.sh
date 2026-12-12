@@ -177,35 +177,107 @@ apply_rate() {
 WIDE=$S/wide
 width=0
 width_checked=0
+confirmed_width=""
 width_name() {
     case "$1" in 1) echo 40MHz ;; 2) echo 80MHz ;; *) echo 20MHz ;; esac
 }
 wanted_width() {
-    [ "$mode" = send ] && [ -f "$WIDE" ] && [ "$chan" = 149 ] || { echo 0; return; }
+    [ "$mode" = send ] && [ "$chan" = 149 ] && [ "$t" -ge "${width_refused_until:-0}" ] || { echo 0; return; }
+    if [ ! -f "$WIDE" ]; then
+        if [ -n "$marker_fresh" ] && [ "$(cat "$SEND_MARKER" 2>/dev/null)" = wide80 ]; then echo 2; else echo 0; fi
+        return
+    fi
     case "$(tr -d ' \t\r\n' < "$WIDE" 2>/dev/null)" in 1) echo 1 ;; *) echo 2 ;; esac
 }
+# Refresh cached width only on transitions or on a read-only poll. Some
+# drivers always report 20 MHz even after a successful vendor request.
+# Do not keep retuning those radios. Repair only a confirmed wide -> narrow
+# transition on the same active interface.
+read_width() {
+    radio_index=$(cat "$NET/wonder0/ifindex" 2>/dev/null)
+    [ -n "$radio_index" ] && [ "$radio_index" = "${session%%:*}" ] || return 1
+    info=$(iw dev wonder0 info 2>/dev/null) || return 1
+    case "$info" in
+        *"channel 149 (5745 MHz), width: 80 MHz"*) observed=2 ;;
+        *"channel 149 (5745 MHz), width: 40 MHz"*) observed=1 ;;
+        *"channel 149 (5745 MHz), width: 20 MHz"*) observed=0 ;;
+        *"channel 149 (5745 MHz)"*) observed=unknown ;;
+        *) return 1 ;;
+    esac
+}
 set_width() {
-    # The daemon can set the channel back to 20 MHz on its own; while wide, check every 5 s.
     if [ "$1" = "$width" ]; then
         [ "$1" = 0 ] && return 0
         [ $((t - width_checked)) -lt 5 ] && return 0
+        width_checked=$t
+        read_width || return 0
+        if [ "$observed" = "$width" ]; then
+            if [ "$confirmed_width" != "$width" ]; then
+                note "confirmed $(width_name "$width") on channel 149"
+                confirmed_width=$width
+            fi
+            return 0
+        fi
+        [ "$observed" = 0 ] && [ "$confirmed_width" = "$width" ] || return 0
+        note "channel 149 fell back to 20 MHz; restoring $(width_name "$width")"
+    else
+        if [ "$chan" != 149 ]; then width=0; confirmed_width=""; return 1; fi
+        read_width || return 1
+        if [ "$1" != 0 ] && [ "$observed" = "$1" ]; then
+            width=$1; confirmed_width=$1; width_checked=$t
+            return 0
+        fi
     fi
     [ "$1" != 0 ] && [ "$t" -lt "${width_refused_until:-0}" ] && return 1
     width_checked=$t
-    # Narrowing only means something on 149; elsewhere the channel was set afresh at 20 MHz.
-    if [ "$1" = 0 ] && [ "$chan" != 149 ]; then width=0; return 0; fi
+    confirmed_width=""
     if "$MODDIR/bin/speed-vcmd" wonder0 1 5745 "$1" >> "$OUT" 2>&1; then
-        [ "$1" != "$width" ] && note "channel 149 set to $(width_name "$1")"
+        note "channel 149 requested $(width_name "$1")"
         width=$1
         return 0
+    fi
+    if [ "$1" = 0 ]; then
+        note "restore to 20 MHz refused, retrying"
+        return 1
     fi
     note "the radio refused $(width_name "$1") on channel 149; staying at 20 MHz for 30 s"
     width_refused_until=$((t + 30))
     return 1
 }
 
+apply_send_width() {
+    bw=$(wanted_width)
+    if [ "$bw" != 0 ] && ! set_width "$bw"; then bw=0; fi
+    if [ "$bw" = 0 ]; then
+        set_width 0
+        apply_rate "$(rate_of "$idx")" send 0
+    elif ! apply_rate "$(rate_of "$idx")" send "$bw"; then
+        note "wide rate rejected, requesting 20 MHz and backing off for 10 minutes"
+        width_refused_until=$((t + 600))
+        set_width 0
+        applied=""
+        apply_rate "$(rate_of "$idx")" send 0
+    fi
+}
+
+# Local counters only. Compare useful Wi-Fi traffic with AWDL traffic over the
+# same interval. No packet contents, network identifiers or active probes.
+sample_coexistence() {
+    if [ -z "$marker_fresh" ]; then sample_at=""; return; fi
+    if [ -n "${sample_at:-}" ] && [ $((t - sample_at)) -ge 0 ] && [ $((t - sample_at)) -lt 5 ]; then return; fi
+    if ! read -r wifi_rx < "$NET/wlan0/statistics/rx_bytes" || [ -z "$tx" ]; then sample_at=""; return; fi
+    case "$wifi_rx" in ''|*[!0-9]*) sample_at=""; return ;; esac
+    elapsed=$((t - ${sample_at:-0}))
+    if [ -n "${sample_at:-}" ] && [ "$elapsed" -ge 5 ] && [ "$elapsed" -le 8 ] &&
+        [ "$wifi_rx" -ge "$prev_wifi" ] && [ "$tx" -ge "$sample_tx" ]; then
+        note "coexist ${elapsed}s avg: wlan0_rx=$(((wifi_rx - prev_wifi) / elapsed)) B/s awdl0_tx=$(((tx - sample_tx) / elapsed)) B/s"
+    fi
+    sample_at=$t; prev_wifi=$wifi_rx; sample_tx=$tx
+}
+
 start_send() {
-    if [ $((t - saved_at)) -lt "$REMEMBER" ]; then idx=$saved_idx; else idx=$TOP; fi
+    wide_bad=0
+    if [ "$chan" = "${saved_channel:-}" ] && [ $((t - saved_at)) -lt "$REMEMBER" ]; then idx=$saved_idx; else idx=$TOP; fi
     [ -f "$PIN" ] && idx=$TOP
     trial=""; best=0; hold_until=0
     probe_gap=$PROBE_GAP; probe_at=$((t + PROBE_GAP))
@@ -215,7 +287,7 @@ start_send() {
 end_send() {
     [ -n "$trial" ] && idx=$trial_from
     trial=""
-    saved_idx=$idx; saved_at=$t
+    saved_idx=$idx; saved_at=$t; saved_channel=$chan
 }
 
 try_step() {
@@ -266,6 +338,10 @@ judge() {
             else
                 note "step $idx did not help ($((g / 1000)) kB/s); back to step $trial_from"
                 idx=$trial_from; hold_until=$((t + HOLD)); reset_window
+                # A slower rate just failed. Test one step up after the next live window.
+                # Keep exponential backoff if a faster rate has already failed.
+                if [ "$idx" -lt "$TOP" ] && [ "$probe_gap" -eq "$PROBE_GAP" ] &&
+                    [ "$ref" -gt "$TRICKLE" ]; then probe_at=$t; fi
             fi
             ;;
         up)
@@ -292,7 +368,10 @@ judge() {
                     return
                 fi
             fi
-            if [ "$idx" -lt "$TOP" ] && [ "$t" -ge "$probe_at" ] && [ "$g" -ge "$COLLAPSE" ]; then
+            # Also probe when a failed downshift has ruled out slower rates.
+            # Without this, 20–300 kB/s at step 1 can keep retrying step 0 forever.
+            if [ "$idx" -lt "$TOP" ] && [ "$t" -ge "$probe_at" ] &&
+                { [ "$g" -ge "$COLLAPSE" ] || { { [ "$idx" -eq 0 ] || [ "$t" -lt "$hold_until" ]; } && [ "$g" -gt "$TRICKLE" ]; }; }; then
                 try_step $((idx + 1)) up "$g"
             fi
             ;;
@@ -327,7 +406,9 @@ while :; do
         wanted=$(settings get system oshare_state 2>/dev/null)
         scan_log
         event=$LAST_SESSION
-        [ "${session%%:*}" != "$index" ] && width=0
+        if [ "${session%%:*}" != "$index" ]; then
+            width=0; confirmed_width=""; width_checked=0
+        fi
         chan=$(iw dev wonder0 info 2>/dev/null | sed -n 's/.*channel \([0-9]*\).*/\1/p' | head -n 1)
         session="$index:$event"
         case "$event" in *'session up as'*) session_ok=1 ;; *) session_ok="" ;; esac
@@ -340,6 +421,7 @@ while :; do
         *) age=$((t - modified)); [ "$age" -ge 0 ] && [ "$age" -lt 30 ] && marker_fresh=1 ;;
     esac
 
+    sample_coexistence
     if [ "$rx_rate" -gt 50000 ] && [ "$rx_rate" -gt $((tx_rate * 3)) ]; then recv_until=$((t + 5)); fi
     if [ -n "$marker_fresh" ] || { [ "$tx_rate" -gt 100000 ] && [ "$t" -ge "$recv_until" ]; }; then
         send_until=$((t + 10))
@@ -382,10 +464,7 @@ while :; do
                         judge "$goodput"
                     fi
                 fi
-                bw=$(wanted_width)
-                if [ "$bw" != 0 ] && ! set_width "$bw"; then bw=0; fi
-                [ "$bw" = 0 ] && set_width 0
-                apply_rate "$(rate_of "$idx")" send "$bw"
+                apply_send_width
                 ;;
             receive)
                 if [ "$rsettle" -gt 0 ]; then

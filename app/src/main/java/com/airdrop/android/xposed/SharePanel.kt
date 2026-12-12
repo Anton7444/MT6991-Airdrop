@@ -14,6 +14,7 @@ import com.airdrop.android.daemon.Cmd
 import com.airdrop.android.daemon.DaemonClient
 import com.airdrop.android.daemon.Event
 import com.airdrop.android.daemon.SendPreparation
+import com.airdrop.android.daemon.SendNames
 import com.airdrop.android.daemon.SendState
 import io.github.libxposed.api.XposedInterface
 import org.luckypray.dexkit.DexKitBridge
@@ -205,7 +206,7 @@ object SharePanel {
         return method.invoke(if (obj is Class<*>) null else obj, *args)
     }
     private fun key(device: Any?) = if (device == null) "" else runCatching { call(device, "a") as? String }.getOrNull().orEmpty()
-    private fun deviceState(name: String): Any = state.enumConstants.first { (it as Enum<*>).name == name }
+    private fun deviceState(name: String): Any = requireNotNull(state.enumConstants).first { (it as Enum<*>).name == name }
     private val renewScan = object : Runnable {
         override fun run() {
             if (!scanning || Island.nativeReceiving()) return
@@ -294,6 +295,7 @@ object SharePanel {
                         rebuild()
                     }
                     is Event.Transfer -> {
+                        if (event.out.state != SendState.Cancelled && Island.cancelledSend(event.out.mac)) return@post
                         val key = PREFIX + event.out.mac
                         if (preparing.containsKey(key)) return@post
                         val name = when (event.out.state) {
@@ -355,6 +357,7 @@ object SharePanel {
 
     private fun send(key: String, intent: Intent) {
         if (outgoing.containsKey(key)) return cancel(key)
+        Island.beginSend(key.removePrefix(PREFIX))
         val task = SendPreparation()
         preparing[key] = task
         // Read here, on the main thread that rebuilds it; the worker below must not touch the set.
@@ -387,24 +390,29 @@ object SharePanel {
                     check(box.mkdirs())
                     // Names given out in this send. Not File.exists(): a link to a file this process may not
                     // read looks absent, and the second file of the same name would then collide with it.
-                    val used = HashSet<String>()
+                    val used = SendNames()
                     uris.forEachIndexed { index, uri ->
                         task.checkActive()
                         val info = fileInfo(uri, task.signal)
                         val name = info.name.orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "file-$index" }
                         val size = info.size
                         totalBytes = if (totalBytes < 0 || size < 0) -1L else totalBytes + size
-                        val file = File(box, Island.uniqueName(used, name))
+                        val file = File(box, used.claim(name))
                         // A gallery file is linked, not copied: the daemon reads it in place as root.
                         val direct = directSource(uri, info)
                         if (direct != null && runCatching { android.system.Os.symlink(direct, file.path); true }.getOrDefault(false)) {
                             paths.add(file.path)
                             return@forEachIndexed
                         }
-                        task.copy(app.contentResolver.openInputStream(uri) ?: error("Cannot open $uri"), file)
+                        val linked = task.stage(app.contentResolver, uri, size, file, link = { source, length ->
+                            val ok = runCatching { android.system.Os.symlink(source, file.path) }.isSuccess
+                            if (ok && uris.size == 1) totalBytes = length
+                            ok
+                        })
                         paths.add(file.path)
+                        if (!linked && uris.size == 1) totalBytes = file.length()
                     }
-                    if (uris.isEmpty() && text.isNotBlank()) paths.add(File(box, Island.uniqueName(used, "text.txt")).apply { writeText(text) }.path)
+                    if (uris.isEmpty() && text.isNotBlank()) paths.add(File(box, used.claim("text.txt")).apply { writeText(text) }.path)
                 }
                 check(paths.isNotEmpty() || urls.isNotEmpty()) { "Nothing shared" }
                 val command = Cmd.send(key.removePrefix(PREFIX), paths, urls)
@@ -426,7 +434,12 @@ object SharePanel {
                         )
                         return@post
                     }
+                    if (Island.streamFile(key.removePrefix(PREFIX), paths, urls, totalBytes, fromApp = false)) {
+                        identitySends += key // the app owns progress and cancellation
+                        return@post
+                    }
                     // Enqueue only while this request still owns the slot, in the same order as cancellation.
+                    Island.askAppToWake(key.removePrefix(PREFIX))
                     client.send(command, ttlMs = 10_000L) {
                         Island.abandonStepAside()
                         main.post { failed(key, box, "The AirDrop service is not responding") }

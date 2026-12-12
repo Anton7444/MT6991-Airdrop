@@ -219,7 +219,13 @@
     <string name="auto_open_sub">Show a file as soon as it arrives.</string>
     <string name="fast_send_title">Faster sends</string>
     <string name="fast_send_sub">When AirDrop waits on 2.4 GHz, sends of 100 MB or more move to 5 GHz at full speed and Wi-Fi pauses meanwhile. Skipped while something is downloading.</string>
-    <string name="fast_send_auto_only">Only with the Auto channel.</string>
+    <string name="fast_send_auto_only">Available on Auto or 5 GHz (149).</string>
+    <string name="wide_send_title">Try 80 MHz uploads</string>
+    <string name="wide_send_sub">Radio 1.0.28 required. Uses channel 149 only during uploads. Turn off if transfers stall or Wi-Fi slows.</string>
+    <string name="wifi_priority_title">Manual upload limit</string>
+    <string name="wifi_priority_sub">Off by default. Caps large single-file public streams on conflicting 5 GHz channels. Does not reserve Wi-Fi airtime.</string>
+    <string name="pause_wifi_title">Pause Wi-Fi for large sends</string>
+    <string name="pause_wifi_sub">For files of 100 MB or more, keep AirDrop on 149 and request a temporary Wi-Fi pause if another 5 GHz channel is idle. Internet access may stop during the transfer.</string>
     <string name="wifi_none">Wi-Fi: not connected</string>
     <string name="wifi_on_band">Wi-Fi: %1$s GHz ch %2$d</string>
     <string name="airdrop_on_channel">AirDrop: ch %1$d (%2$s GHz)</string>

@@ -235,34 +235,62 @@ object Hub {
     private val _airdrop = MutableStateFlow(false)
     val airdrop: StateFlow<Boolean> = _airdrop
 
-    /**
-     * The AirDrop channel. Auto never takes Wi-Fi's band from it (see owly-watch.sh); the pins are for a Mac
-     * whose AWDL listens on one channel only. AWDL lives on 6, 44 and 149 alone (the daemon has no frequency
-     * for any other), so a stored pin from the short-lived "48" option reads back as Auto.
-     */
-    enum class Channel(val pin: String?) { Auto(null), Ch6("6"), Ch149("149") }
+    enum class Channel(val pin: String?) {
+        Auto(null), Ch6("6"), Ch149("149");
+
+        companion object {
+            // Preserve the band of retired experimental modes. Explicit Auto stays Auto.
+            fun stored(value: String?): Channel = when (value) {
+                null, "", "Ch48" -> Auto
+                else -> entries.firstOrNull { it.name == value } ?: Ch149
+            }
+        }
+    }
+
+    private fun fastSendKey(channel: Channel) =
+        if (channel == Channel.Ch149) "pause_wifi_on_149" else FAST_SEND_KEY
 
     private val _channel = MutableStateFlow(Channel.Auto)
     val channel: StateFlow<Channel> = _channel
 
     fun setChannel(c: Channel) {
+        _fastSend.value = c != Channel.Ch6 && prefs.getBoolean(fastSendKey(c), false)
         _channel.value = c
         prefs.edit().putString(CHANNEL_KEY, c.name).apply()
         DiagLog.i(TAG, "AirDrop channel set to $c")
         pushPolicy()
     }
 
+    private val _wideSend = MutableStateFlow(false)
+    val wideSend: StateFlow<Boolean> = _wideSend
+    fun setWideSend(on: Boolean) {
+        _wideSend.value = on
+        prefs.edit().putBoolean("wide_send", on).apply()
+    }
+
+    val uploadRates = listOf(28, 24, 16, 3)
+    private val _uploadRate = MutableStateFlow(24)
+    val uploadRate: StateFlow<Int> = _uploadRate
+    fun setUploadRate(rate: Int) {
+        require(rate in uploadRates)
+        _uploadRate.value = rate
+        prefs.edit().putInt("upload_rate", rate).apply()
+    }
+
+    private val _wifiPriority = MutableStateFlow(false)
+    val wifiPriority: StateFlow<Boolean> = _wifiPriority
+    fun setWifiPriority(on: Boolean) {
+        _wifiPriority.value = on
+        prefs.edit().putBoolean("manual_upload_limit", on).putInt("upload_rate", _uploadRate.value).apply()
+    }
+
     private val _fastSend = MutableStateFlow(false)
-    /**
-     * "Faster sends", off by default: AirDrop still waits on 2.4 GHz beside 5 GHz Wi-Fi, but each send moves to
-     * channel 149 and pauses Wi-Fi until it is over (the share module turns coexistence off for it). Only with
-     * the Auto channel, and only when Wi-Fi is on a 5 GHz channel other than 149.
-     */
+    // Independent opt-in for pausing Wi-Fi with a fixed 5 GHz channel.
     val fastSend: StateFlow<Boolean> = _fastSend
 
     fun setFastSend(on: Boolean) {
         _fastSend.value = on
-        prefs.edit().putBoolean(FAST_SEND_KEY, on).apply()
+        prefs.edit().putBoolean(fastSendKey(_channel.value), on).apply()
         DiagLog.i(TAG, "faster sends ${if (on) "on" else "off"}")
         pushPolicy()
     }
@@ -280,14 +308,17 @@ object Hub {
         _radios.value = Radios(wifi, ch, true)
     }
 
-    private fun yieldForSends() = _fastSend.value && _channel.value == Channel.Auto
+    private fun yieldForSends() = _fastSend.value && _channel.value != Channel.Ch6
 
     /**
      * AirDrop runs beside Wi-Fi (coexistence on) and does not pause or slow it, except for sends when the user
      * turned "faster sends" on. The old Wi-Fi-off marker is cleared.
      */
     private fun pushPolicy() {
-        askModule(Intent().putExtra("cmd", "policy").putExtra("yield", yieldForSends()))
+        val pinned = _channel.value == Channel.Ch149
+        askModule(Intent().putExtra("cmd", "policy")
+            .putExtra("yield", !pinned && yieldForSends())
+            .putExtra("pause_pinned", pinned && yieldForSends()))
         Thread({
             RadioInstaller.syncChannelMarker(false)
             RadioInstaller.syncChannelPin(_channel.value.pin)
@@ -351,8 +382,18 @@ object Hub {
         ctx = app.applicationContext
         DiagLog.init(ctx)
         _airDropName.value = prefs.getString(NAME_KEY, null).orEmpty()
-        _fastSend.value = prefs.getBoolean(FAST_SEND_KEY, false)
-        _channel.value = runCatching { Channel.valueOf(prefs.getString(CHANNEL_KEY, null) ?: "") }.getOrDefault(Channel.Auto)
+        val storedChannel = prefs.getString(CHANNEL_KEY, null)
+        _channel.value = Channel.stored(storedChannel)
+        if (storedChannel != null && storedChannel != _channel.value.name) {
+            prefs.edit().putString(CHANNEL_KEY, _channel.value.name).apply()
+        }
+        _wifiPriority.value = prefs.getBoolean("manual_upload_limit", false)
+        // The old Wi-Fi priority experiment reduced upload speed without reserving airtime.
+        // Keep the numeric selection but require an explicit opt-in to the manual cap.
+        _uploadRate.value = prefs.getInt("upload_rate", 24)
+            .takeIf { it in uploadRates } ?: 24
+        _wideSend.value = prefs.getBoolean("wide_send", false)
+        _fastSend.value = _channel.value != Channel.Ch6 && prefs.getBoolean(fastSendKey(_channel.value), false)
         if (prefs.getBoolean(WIFI_OFF_BY_US, false)) {
             // An older build turned Wi-Fi off for a transfer and never got to turn it back on.
             prefs.edit().putBoolean(WIFI_OFF_BY_US, false).remove(POLICY_KEY).apply()
@@ -364,7 +405,12 @@ object Hub {
             prefs.edit().putBoolean(AIRDROP_KEY, already).apply()
         }
         _airdrop.value = prefs.getBoolean(AIRDROP_KEY, false)
-        if (RadioInstaller.isMt6991()) fastSendMarker().delete()
+        if (RadioInstaller.isMt6991()) {
+            fastSendMarker().delete()
+            // Also disarm 1.0.29 on tablets that upgrade the APK first.
+            File(ctx.filesDir, "fast-send-awake").delete()
+            prefs.edit().remove("station_awake").apply()
+        }
         AppleIdentity.init(ctx)
         BleWakeAdvertiser.attach(ctx)
         Notifier.init(ctx)
@@ -511,16 +557,18 @@ object Hub {
     private fun guardSession() {
         if (nativeReceiving()) return
         if (!_airdrop.value || !_connected.value || !_status.value.on) return
+        // Reading through the root shell can take seconds. Check for newly started transfers afterwards.
+        val snap = SessionGuard.parse(RadioInstaller.daemonLogTail())
+        if (!_airdrop.value || !_connected.value || !_status.value.on || RadioInstaller.installing) return
         val now = android.os.SystemClock.elapsedRealtime()
         val wall = System.currentTimeMillis()
         // Our own search for iPhones (the share panel) and our own sends also bring iPhone data in, with no
         // lookup from the iPhone to answer; that is not a stale session.
         val searching = _discovering.value || (panelSearching && now - lastPeersAt < 10 * 60_000L) || now - lastPeersAt < SEARCH_QUIET_MS || now - lastOutgoingAt < SEARCH_QUIET_MS
-        val busy = searching || _incoming.value.any { it.state == ReceiveState.Asking || it.state == ReceiveState.Receiving } ||
+        val busy = searching || sendWatches.isNotEmpty() || _incoming.value.any { it.state == ReceiveState.Asking || it.state == ReceiveState.Receiving } ||
             _outgoing.value.values.any { it.active }
-        val snap = SessionGuard.parse(RadioInstaller.daemonLogTail())
         val up = snap.sessionUpAt ?: return
-        val (flowing, sinceData) = SessionGuard.dataFlow(snap.rxSamples, wall)
+        val (flowing, sinceData) = snap.flow(wall)
         val action = SessionGuard.decide(
             busy = busy,
             sessionAgeMs = wall - up,
@@ -533,7 +581,7 @@ object Hub {
         lastSessionRefresh = now
         lastToggleAt = now // the brief 0 is ours; the switch must not follow it
         DiagLog.i(TAG, if (action == SessionGuard.Action.RefreshStale)
-            "an iPhone is talking to us but its lookups go unanswered; restarting the session"
+            "sustained delivered traffic without a recent lookup response; requesting a session refresh"
         else "refreshing the idle AirDrop session")
         RadioInstaller.cycleShareState()
     }
@@ -579,6 +627,7 @@ object Hub {
     ) {
         /** Whether this round's own "asking" (or progress, late) has arrived: until then, events may be the last round's. */
         @Volatile var roundSeen = false
+        @Volatile var helper = identity != null
     }
     private val sendWatches = ConcurrentHashMap<String, SendWatch>()
 
@@ -860,7 +909,8 @@ object Hub {
             lastFastMarkerUpdate = 0L
         } else if (lastFastMarkerUpdate == 0L || android.os.SystemClock.elapsedRealtime() - lastFastMarkerUpdate >= 5_000L) {
             val marker = fastSendMarker()
-            runCatching { marker.writeText("sending\n") }
+            val wide = _wideSend.value && _channel.value == Channel.Ch149
+            runCatching { marker.writeText(if (wide) "wide80\n" else "sending\n") }
                 .onFailure { DiagLog.w(TAG, "could not update send-rate marker", it) }
             lastFastMarkerUpdate = android.os.SystemClock.elapsedRealtime()
         }
@@ -878,7 +928,7 @@ object Hub {
         Thread({
             try {
                 val t0 = android.os.SystemClock.elapsedRealtime()
-                while (android.os.SystemClock.elapsedRealtime() - t0 < 120_000L) {
+                while (android.os.SystemClock.elapsedRealtime() - t0 < Watchdog.ASK_ANSWER_MS) {
                     try { Thread.sleep(4_000L) } catch (_: InterruptedException) { break }
                     val o = _outgoing.value[mac]
                     if (o == null || o.state != SendState.Asking || o.sent > 0) break
@@ -930,7 +980,7 @@ object Hub {
     private fun cancelWork(mac: String) {
         val watch = sendWatches.remove(mac)
         watch?.preparation?.cancel()
-        if (watch?.identity != null) AppleIdentity.cancel(mac)
+        if (watch?.helper == true) AppleIdentity.cancel(mac)
         else askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
     }
 
@@ -1069,17 +1119,6 @@ object Hub {
 
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
-    /** [name], or "name (2).ext" and so on if [used] already has it; records the result in [used]. */
-    internal fun distinctName(used: MutableSet<String>, name: String): String {
-        val stem = name.substringBeforeLast('.', name)
-        val ext = if (name.contains('.') && !name.startsWith('.')) "." + name.substringAfterLast('.') else ""
-        val base = if (ext.isEmpty()) name else stem
-        var candidate = name
-        var n = 2
-        while (!used.add(candidate.lowercase())) candidate = "$base ($n)$ext".also { n++ }
-        return candidate
-    }
-
     private fun dispatchSend(mac: String, uris: List<Uri>, t: String, watch: SendWatch, prepared: () -> Unit = {}) {
         Thread({
             val box = File(ctx.cacheDir, "outgoing/${UUID.randomUUID()}")
@@ -1091,31 +1130,36 @@ object Hub {
                 // One provider query per item for name, size and path; a big batch of photos otherwise asked three times each.
                 val infos = uris.map { shareInfo(it, watch.preparation.signal) }
                 val direct = directSources(uris, infos)
+                var singleLength: Long? = null
                 val directFiles = ArrayList<Pair<String, String>>() // name to root path, for the daemon
                 val files = ArrayList<File>()
                 var copied = 0
                 // An Apple ID send names items by file name, and the receiver drops a second item of the same name.
-                val usedNames = HashSet<String>()
+                val usedNames = SendNames(firstSuffix = 2)
                 uris.forEachIndexed { index, uri ->
                     watch.preparation.checkActive()
                     val name = infos[index].name.orEmpty().substringAfterLast('/').substringAfterLast('\\').let { safeName(it) }
-                        .let { if (watch.identity != null) distinctName(usedNames, it) else it }
+                        .let { if (watch.identity != null) usedNames.claim(it) else it }
                     val dir = File(box, index.toString()).apply { mkdirs() }
                     val file = File(dir, name)
-                    val source = direct[index]
-                    if (source != null) {
+                    fun link(source: String, size: Long): Boolean {
                         if (watch.identity == null) {
-                            // The daemon resolves links and takes only the owner's shared storage; others are copied.
-                            if (daemonReadsInPlace(source)) { directFiles += name to source; return@forEachIndexed }
+                            if (!daemonReadsInPlace(source)) return false
+                            directFiles += name to source
                         } else {
-                            val linked = runCatching { android.system.Os.symlink(source, file.path); true }.getOrDefault(false)
-                            if (linked) { files += file; return@forEachIndexed }
+                            if (runCatching { android.system.Os.symlink(source, file.path) }.isFailure) return false
+                            files += file
                         }
+                        if (uris.size == 1) singleLength = size
+                        return true
                     }
-                    val input = ctx.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
-                    watch.preparation.copy(input, file) {
+                    val source = direct[index]
+                    if (source != null && link(source, infos[index].size)) return@forEachIndexed
+                    val linked = watch.preparation.stage(ctx.contentResolver, uri, infos[index].size, file, ::link) {
                         watch.lastEventAt = android.os.SystemClock.elapsedRealtime()
                     }
+                    if (linked) return@forEachIndexed
+                    if (uris.size == 1) singleLength = file.length()
                     copied++
                     files += file
                 }
@@ -1128,7 +1172,7 @@ object Hub {
                         val items = files.map { it.path }.toMutableList()
                         if (t.isNotEmpty()) {
                             if (items.isEmpty() && isWebUrl(t)) items.add(t)
-                            else items.add(File(box.apply { mkdirs() }, distinctName(usedNames, "text.txt")).apply { writeText(t) }.path)
+                            else items.add(File(box.apply { mkdirs() }, usedNames.claim("text.txt")).apply { writeText(t) }.path)
                         }
                         synchronized(this@Hub) {
                             if (sendWatches[mac] !== watch) return@Thread
@@ -1139,6 +1183,7 @@ object Hub {
                             }
                         }
                         watch.preparation.checkActive()
+                        refreshWakeWhileAsking(mac)
                         AppleIdentity.send(watch.identity, items, { watch.preparation.cancelled }) { state, sent, total, error ->
                             identityProgress(mac, watch, state, sent, total, error)
                         }
@@ -1148,7 +1193,7 @@ object Hub {
                     return@Thread
                 }
                 val staged = files.map { FileProvider.getUriForFile(ctx, "${ctx.packageName}.sharefiles", it) }
-                val total = infos.fold(0L) { acc, info -> if (acc < 0 || info.size < 0) -1L else acc + info.size }
+                val total = singleLength ?: infos.fold(0L) { acc, info -> if (acc < 0 || info.size < 0) -1L else acc + info.size }
                 prepared()
                 val i = Intent().putExtra("cmd", "send").putExtra("mac", mac).putExtra("text", t).putExtra("total_bytes", total)
                 if (directFiles.isNotEmpty()) {
@@ -1211,6 +1256,7 @@ object Hub {
             if (!result.active) {
                 meters.remove("out:$mac")
                 sendWatches.remove(mac)
+                stagedOutgoing.remove(mac)?.deleteRecursively()
                 sleepReceiver(wakeFor(mac))
                 sendEndedAt[mac] = now
                 if (result.state == SendState.Delivered || result.state == SendState.Declined) presence.vouch(mac)
@@ -1224,12 +1270,21 @@ object Hub {
     /** Macs whose send the share panel started; their progress is mirrored to the module's card. */
     private val panelMacs = ConcurrentHashMap<String, Outgoing>()
 
-    private fun panelIdentitySend(mac: String, paths: List<String>, urls: List<String>) {
-        val target = AppleIdentity.targets.value.firstOrNull { it.mac.equals(mac, ignoreCase = true) }
-        DiagLog.i(TAG, "the share panel sends ${paths.size} file(s) and ${urls.size} link(s) to ${Redact.mac(mac)} with the Apple ID")
+    private fun panelIdentitySend(mac: String, paths: List<String>, urls: List<String>, publicPeer: Boolean, fromApp: Boolean, source: String?, size: Long, wifiMhz: Int) {
+        val target = if (publicPeer) {
+            if (paths.size != 1 || urls.isNotEmpty()) return
+            // Only the selected MAC is eligible in public mode. No Apple ID or name matching.
+            AppleIdentity.Target(mac, "", mac, "8770", "0", publicPeer = true,
+                limitMiB = if (WifiBand.paceUpload(wifiMhz, _wifiPriority.value, _channel.value == Channel.Ch149, _fastSend.value))
+                    _uploadRate.value else 0)
+        } else AppleIdentity.targets.value.firstOrNull { it.mac.equals(mac, ignoreCase = true) }
+        DiagLog.i(TAG, "the share panel sends ${paths.size} file(s) and ${urls.size} link(s) to ${Redact.mac(mac)} (public=$publicPeer)")
         val watch: SendWatch
         synchronized(this) {
-            if (_outgoing.value[mac]?.active == true) return
+            val existing = sendWatches[mac]
+            if (fromApp) {
+                if (existing == null || existing.helper || existing.preparation.dispatchedAt == null) return
+            } else if (_outgoing.value[mac]?.active == true) return
             cancelledAt.remove(mac)
             panelMacs[mac] = Outgoing(mac, SendState.Asking)
             if (target == null) {
@@ -1242,18 +1297,43 @@ object Hub {
                 mirrorToPanel(mac, failed)
                 return
             }
-            watch = SendWatch(android.os.SystemClock.elapsedRealtime(), identity = target)
+            watch = existing ?: SendWatch(android.os.SystemClock.elapsedRealtime(), identity = target)
+            watch.helper = true
+            watch.acked = true
+            watch.lastEventAt = android.os.SystemClock.elapsedRealtime()
             sendWatches[mac] = watch
-            watch.preparation.dispatch(watch.lastEventAt) { watch.acked = true }
+            if (existing == null) watch.preparation.dispatch(watch.lastEventAt) {}
             _outgoing.update { it + (mac to Outgoing(mac, SendState.Asking)) }
         }
         val to = target ?: return
+        mirrorToPanel(mac, Outgoing(mac, SendState.Asking))
         wakeReceiver(wakeFor(mac))
+        refreshWakeWhileAsking(mac)
         Thread({
-            AppleIdentity.send(to, paths + urls, { watch.preparation.cancelled }) { state, sent, total, error ->
-                identityProgress(mac, watch, state, sent, total, error)
+            try {
+                // An already running older share module only supplied the staged path.
+                if (publicPeer && size <= 0) return@Thread sendViaDaemon(mac, watch, paths)
+                val items = if (publicPeer) panelArguments(paths.single(), source, size) else paths + urls
+                AppleIdentity.send(to, items, { watch.preparation.cancelled }) { state, sent, total, error ->
+                    if (publicPeer && state == SendState.Failed && error == "panel_open_failed") {
+                        sendViaDaemon(mac, watch, paths)
+                    } else identityProgress(mac, watch, state, sent, total, error)
+                }
+            } catch (e: Exception) {
+                identityProgress(mac, watch, SendState.Failed, 0, 0, ctx.getString(R.string.err_send_noresponse))
             }
         }, "airdrop-panel-identity-send").start()
+    }
+
+    // Only before the helper has contacted the receiver. Keep the original outbox alive.
+    @Synchronized private fun sendViaDaemon(mac: String, watch: SendWatch, paths: List<String>) {
+        if (sendWatches[mac] !== watch || !watch.helper || watch.preparation.cancelled) return
+        watch.helper = false
+        watch.lastEventAt = android.os.SystemClock.elapsedRealtime()
+        watch.acked = false
+        client.send(Cmd.send(mac, paths, emptyList()), ttlMs = 0) {
+            identityProgress(mac, watch, SendState.Failed, 0, 0, ctx.getString(R.string.err_send_noresponse))
+        }
     }
 
     private fun startPanelMirror() {
@@ -1349,10 +1429,12 @@ object Hub {
                 pushModuleState(force = true)
                 return
             }
-            if (o.optString("ev") == "identity_send") {
+            val streaming = o.optString("ev") == "stream_send"
+            if (streaming || o.optString("ev") == "identity_send") {
                 val paths = o.optJSONArray("paths")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
                 val urls = o.optJSONArray("urls")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
-                panelIdentitySend(o.optString("mac"), paths, urls)
+                panelIdentitySend(o.optString("mac"), paths, urls, streaming, streaming && o.optBoolean("from_app"),
+                    o.optString("path"), o.optLong("size", -1L), o.optInt("wifi_mhz"))
                 return
             }
             if (o.optString("ev") == "send_wake") {
@@ -1480,7 +1562,7 @@ object Hub {
                 setDaemonPeers(e.peers)
             }
             is Event.Transfer -> synchronized(this) {
-                if (sendWatches[e.out.mac]?.identity != null) return
+                if (sendWatches[e.out.mac]?.helper == true) return
                 val now = android.os.SystemClock.elapsedRealtime()
                 // A send started from the system share sheet has no watch here. Once the last round is
                 // well over, its "asking" is a new round, not a late copy of the old one.

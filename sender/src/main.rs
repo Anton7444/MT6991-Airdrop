@@ -130,6 +130,7 @@ async fn locate(
     index: u32,
     found: (Ipv6Addr, u16, u32),
     peer: &str,
+    exact: bool,
 ) -> Option<(SocketAddrV6, u32)> {
     let mut browse = Mdns::new(index).browse().await.ok();
     let mut seen: HashMap<Ipv6Addr, (u16, u32)> = HashMap::new();
@@ -145,10 +146,12 @@ async fn locate(
         }
         let first = seen.get(&found.0).map_or(found, |&(port, flags)| (found.0, port, flags));
         let mut candidates = vec![first];
-        candidates.extend(seen.iter().filter(|(a, _)| **a != found.0).map(|(&a, &(p, f))| (a, p, f)));
-        for addr in neighbours(iface) {
-            if addr != found.0 && !seen.contains_key(&addr) {
-                candidates.push((addr, PORT, PEER_FLAGS));
+        if !exact {
+            candidates.extend(seen.iter().filter(|(a, _)| **a != found.0).map(|(&a, &(p, f))| (a, p, f)));
+            for addr in neighbours(iface) {
+                if addr != found.0 && !seen.contains_key(&addr) {
+                    candidates.push((addr, PORT, PEER_FLAGS));
+                }
             }
         }
         for (addr, port, flags) in candidates {
@@ -170,20 +173,50 @@ async fn locate(
     None
 }
 
-async fn send(args: &[String]) -> Result<(), String> {
+const PANEL_ROOTS: &[&str] = &[
+    "/data/media/0", "/data/user/0/com.coloros.oshare/cache/owly-send",
+    "/data/data/com.coloros.oshare/cache/owly-send", "/data/user/0/com.owly.android/cache/outgoing",
+];
+
+fn panel_source(args: &[String], roots: &[&str]) -> Result<(String, std::fs::File), String> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let [size, display, source] = args else { return Err("bad panel arguments".into()) };
+    let decode = |s: &str| URL_SAFE_NO_PAD.decode(s).ok()
+        .and_then(|b| String::from_utf8(b).ok()).ok_or("bad panel encoding");
+    let path = decode(source)?;
+    let name = decode(display)?;
+    let size = size.parse().map_err(|_| "bad panel size")?;
+    let file = Prepared::panel_source(Path::new(&path), size, roots).map_err(|e| match e.kind() {
+        // Only this marker permits the existing daemon to take over, before any /Ask.
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => "panel_open_failed".to_owned(),
+        _ => format!("source: {e}"),
+    })?;
+    Ok((name, file))
+}
+
+async fn send(args: &[String], public: bool, limit_mib: u32) -> Result<(), String> {
     let [dir, iface, addr, port, flags, name, peer, files @ ..] = args else { return Err(USAGE.into()) };
     if files.is_empty() {
         return Err("no files".into());
     }
     let index = scope(iface).map_err(|e| e.to_string())?;
     let found: (Ipv6Addr, u16, u32) = (
-        addr.parse().map_err(|_| "bad address")?,
+        if public { presence::link_local(addr).ok_or("bad MAC")? } else { addr.parse().map_err(|_| "bad address")? },
         port.parse().map_err(|_| "bad port")?,
         flags.parse().map_err(|_| "bad flags")?,
     );
-    let sender = sender(Path::new(dir), name)?;
+    let panel = if public { Some(panel_source(files, PANEL_ROOTS)?) } else { None };
+    let sender = if public {
+        let mut random = [0; 6];
+        getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+        Sender::new(Config::new(name, service_id(random))).map_err(|e| e.to_string())?.with_limit_mib(limit_mib)
+    } else {
+        sender(Path::new(dir), name)?
+    };
     let web = |f: &String| f.starts_with("http://") || f.starts_with("https://");
-    let payload = if files.iter().all(web) {
+    let payload = if let Some((display, _)) = &panel {
+        Payload::Files(vec![PathBuf::from(display)])
+    } else if files.iter().all(web) {
         Payload::Urls(files.to_vec())
     } else {
         Payload::Files(files.iter().map(PathBuf::from).collect())
@@ -194,6 +227,7 @@ async fn send(args: &[String]) -> Result<(), String> {
     // is rebuilt below.
     let started = std::time::Instant::now();
     let mut building = match &payload {
+        Payload::Files(_) if public => None,
         Payload::Files(paths) => Some(tokio::spawn(Prepared::build(paths.clone(), compressor_for(found.2)))),
         Payload::Urls(_) => None,
     };
@@ -202,8 +236,12 @@ async fn send(args: &[String]) -> Result<(), String> {
     let mut prepared: Option<Prepared> = None;
     let outcome = loop {
         tries += 1;
-        let (target, flags) = locate(&sender, iface, index, found, peer).await.ok_or("not_listening")?;
+        let (target, flags) = locate(&sender, iface, index, found, peer, public).await.ok_or("not_listening")?;
         println!("LOG\tlistening at {target} after {} ms", started.elapsed().as_millis());
+        if let Some((display, file)) = &panel && prepared.as_ref().is_none_or(|p| p.compressor != compressor_for(flags)) {
+            prepared = Some(Prepared::panel_file(display, file, compressor_for(flags))
+                .map_err(|e| format!("prepare: {e}"))?);
+        }
         if let Some(task) = building.take() {
             let built = task.await.map_err(|e| e.to_string())?.map_err(|e| format!("prepare: {e}"))?;
             println!("LOG\tarchive {} bytes ready after {} ms", built.len(), started.elapsed().as_millis());
@@ -218,6 +256,7 @@ async fn send(args: &[String]) -> Result<(), String> {
         let (events, mut updates) = tokio::sync::mpsc::unbounded_channel();
         let printer = tokio::spawn(async move {
             let mut shown = 0;
+            let mut last_report = std::time::Instant::now();
             let mut first: Option<std::time::Instant> = None;
             let mut last = (0u64, 0u64);
             while let Some(event) = updates.recv().await {
@@ -227,7 +266,9 @@ async fn send(args: &[String]) -> Result<(), String> {
                         first.get_or_insert_with(std::time::Instant::now);
                         last = (p.sent, p.total);
                         let percent = p.sent * 100 / p.total.max(1);
-                        if percent != shown {
+                        // A single percent of a large file can take longer than the app's stall timer.
+                        if percent != shown || last_report.elapsed() >= Duration::from_millis(500) {
+                            last_report = std::time::Instant::now();
                             shown = percent;
                             println!("PROGRESS\t{}\t{}", p.sent, p.total);
                         }
@@ -239,14 +280,7 @@ async fn send(args: &[String]) -> Result<(), String> {
                 println!("LOG\tuploaded {} of {} bytes in {ms} ms ({} KB/s)", last.0, last.1, last.0 / ms);
             }
         });
-        // A retry after a refused connection needs the archive again.
-        let attempt = match &payload {
-            Payload::Files(paths) if tries > 1 && prepared.is_none() => {
-                Some(Prepared::build(paths.clone(), compressor_for(flags)).await.map_err(|e| format!("prepare: {e}"))?)
-            }
-            _ => prepared.take(),
-        };
-        let result = sender.send_prepared(target, &payload, attempt, Some(events)).await;
+        let result = sender.send_reusing(target, &payload, &mut prepared, Some(events)).await;
         let _ = printer.await;
         match result {
             Ok(outcome) => break outcome,
@@ -283,7 +317,13 @@ async fn run(args: Vec<String>) -> Result<(), String> {
         ["find", dir, iface, seconds, name] => {
             find(Path::new(dir), iface, seconds.parse().map_err(|_| "bad seconds")?, name).await
         }
-        ["send", ..] => send(&args[1..]).await,
+        ["send", ..] => send(&args[1..], false, 0).await,
+        ["send-public", ..] => send(&args[1..], true, 0).await,
+        ["send-public-paced", rate, ..] => {
+            let limit = rate.parse::<u32>().map_err(|_| "invalid upload rate")?;
+            if !matches!(limit, 3 | 16 | 24 | 28) { return Err("invalid upload rate".into()); }
+            send(&args[2..], true, limit).await
+        }
         ["contacts", vcard, out, codes] => {
             let text = std::fs::read(vcard).map_err(|_| "bad_vcard")?;
             let codes: Vec<&str> = codes.split(',').filter(|c| !c.is_empty()).collect();
@@ -320,6 +360,60 @@ async fn main() -> ExitCode {
         Err(e) => {
             println!("ERR\t{}", clean(&e));
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    #[test]
+    fn panel_opens_original_without_private_link() {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as b64};
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("panel-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let roots = &[dir.to_str().unwrap()];
+        let name = "utf-8''木上小台龙 報全年齡.png";
+        let link = dir.join(name);
+        let source = dir.join("真實 '檔案'.png");
+        fs::write(&source, b"abcd").unwrap();
+        std::os::unix::fs::symlink(&source, &link).unwrap();
+        let args = |p: &Path| ["4".to_owned(), b64.encode(name), b64.encode(p.to_str().unwrap())];
+        fs::remove_file(&link).unwrap();
+        assert_eq!(panel_source(&args(&link), roots).unwrap_err(), "panel_open_failed");
+        assert!(panel_source(&args(&source), PANEL_ROOTS).is_err());
+        std::os::unix::fs::symlink("/etc/hosts", &link).unwrap();
+        assert_eq!(panel_source(&args(&link), roots).unwrap_err(), "source: outside the shared outbox");
+        let mut wrong = args(&source);
+        wrong[0] = "5".into();
+        assert_eq!(panel_source(&wrong, roots).unwrap_err(), "source: shared file changed");
+        let (display, file) = panel_source(&args(&source), roots).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(display, name);
+        assert!(Prepared::panel_file(&display, &file, compressor_for(0)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn refused_connection_keeps_the_prepared_archive() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = Config::new("Test", "0123456789ab");
+        assert_eq!(config.ask_timeout, Duration::from_secs(120));
+        let sender = Sender::new(config).unwrap();
+        // A bound, non-listening socket reserves the port and refuses the connection.
+        let socket = tokio::net::TcpSocket::new_v6().unwrap();
+        socket.bind("[::1]:0".parse().unwrap()).unwrap();
+        let std::net::SocketAddr::V6(addr) = socket.local_addr().unwrap() else { unreachable!() };
+        let files = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")];
+        let mut archive = Some(Prepared::build(files.clone(), compressor_for(0)).await.unwrap());
+        let size = archive.as_ref().unwrap().len();
+        let payload = Payload::Files(files);
+        for _ in 0..2 {
+            let result = sender.send_reusing(addr, &payload, &mut archive, None).await;
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
+            assert_eq!(archive.as_ref().unwrap().len(), size);
         }
     }
 }

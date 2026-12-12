@@ -2,8 +2,7 @@
 //! one fresh TLS connection (HTTP-1), running a
 //! [`proto::sender::Transfer`](crate::proto::sender::Transfer).
 //!
-//! The archive is compressed into a temporary file before the `/Ask`, so the
-//! upload can carry a `Content-Length` like Finder's (UP-1a).
+//! Single-file uploads compute Content-Length from metadata and stream after acceptance.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -39,23 +38,79 @@ const SEND_BUFFER: u32 = 4 << 20;
 /// How much of the archive one upload write carries.
 const UPLOAD_CHUNK: usize = 256 << 10;
 
-/// The compressed archive for a file share, ready to upload.
+/// An offer and a body with an exact wire length.
 pub struct Prepared {
     pub offer: Offer,
     pub compressor: Compressor,
-    file: File,
+    body: Body,
     len: u64,
 }
 
 impl Prepared {
-    /// Builds it on a blocking thread. Media doesn't compress, so the
-    /// archive is stored (deflate level 0): still valid gzip and DVZip,
-    /// written at disk speed instead of costing CPU before the `/Ask`.
     pub async fn build(paths: Vec<PathBuf>, compressor: Compressor) -> io::Result<Self> {
-        let (offer, file, len) = tokio::task::spawn_blocking(move || prepare(&paths, compressor))
-            .await
-            .map_err(io::Error::other)??;
-        Ok(Prepared { offer, compressor, file, len })
+        tokio::task::spawn_blocking(move || {
+            if let [path] = paths.as_slice() {
+                if path.is_file() {
+                    return Self::single(path, File::open(path)?, compressor);
+                }
+            }
+            let (offer, file, len) = prepare(&paths, compressor)?;
+            Ok(Self { offer, compressor, body: Body::Spool(file), len })
+        }).await.map_err(io::Error::other)?
+    }
+
+    fn single(path: &Path, file: File, compressor: Compressor) -> io::Result<Self> {
+        let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| invalid("bad filename".into()))?;
+        RelPath::file_name(name).map_err(|e| invalid(e.to_string()))?;
+        // Retain the open descriptor so a replacement of the path cannot change the source.
+        let meta = file.metadata()?;
+        let size = meta.len();
+        if !meta.is_file() || size > cpio::ODC_MAX_SIZE {
+            return Err(invalid("file exceeds the odc size limit or is not regular".into()));
+        }
+        let bom_path = format!("./{name}");
+        let mut root = dir_entry(".", mtime(&meta));
+        root.ino = 1;
+        let mut header = cpio::odc_header(&root);
+        header.extend(cpio::odc_header(&file_entry(&bom_path, size, 2, mtime(&meta))));
+        let trailer = cpio::odc_trailer();
+        let raw = header.len() as u64 + size + trailer.len() as u64;
+        let len = match compressor {
+            Compressor::DvZip => raw + 4 * raw.div_ceil(65536),
+            Compressor::Gzip => raw + 18 + 5 * raw.div_ceil(65535),
+        };
+        let offer = Offer::Files(vec![AskFile {
+            name: name.into(), file_type: sender::uti(name, false).into(),
+            size: Some(size), bom_path, is_directory: false,
+        }]);
+        let source = Read::chain(io::Cursor::new(header), file.take(size)).chain(io::Cursor::new(trailer));
+        Ok(Self { offer, compressor, body: Body::Single(Box::new(source), raw, compressor), len })
+    }
+
+    /// Open once before discovery. Verify the actual descriptor even if a link changed.
+    pub fn panel_source(path: &Path, expected: u64, roots: &[&str]) -> io::Result<File> {
+        use std::os::fd::AsRawFd;
+        if !roots.iter().any(|root| path.starts_with(root))
+            || path.components().any(|c| c == std::path::Component::ParentDir) {
+            return Err(invalid("outside the shared outbox".into()));
+        }
+        let file = File::open(path)?;
+        let actual = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        if !roots.iter().any(|root| actual.starts_with(root)) {
+            return Err(invalid("outside the shared outbox".into()));
+        }
+        let meta = file.metadata()?;
+        if !meta.is_file() || expected != meta.len() {
+            return Err(invalid("shared file changed".into()));
+        }
+        Ok(file)
+    }
+
+    pub fn panel_file(name: &str, file: &File, compressor: Compressor) -> io::Result<Self> {
+        if Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name) {
+            return Err(invalid("bad display name".into()));
+        }
+        Self::single(Path::new(name), file.try_clone()?, compressor)
     }
 
     pub fn len(&self) -> u64 {
@@ -94,6 +149,7 @@ pub enum Event {
 pub struct Sender {
     config: Config,
     connector: TlsConnector,
+    limit_mib: u32,
 }
 
 impl Sender {
@@ -107,14 +163,21 @@ impl Sender {
     pub fn with_client_identity(config: Config, identity: Option<&Identity>) -> io::Result<Self> {
         Ok(Sender {
             config,
+            limit_mib: 0,
             connector: TlsConnector::from(tls::client_config(identity)?),
         })
+    }
+
+    /// Bound the upload queue and leave gaps for competing Wi-Fi traffic.
+    pub fn with_limit_mib(mut self, rate: u32) -> Self {
+        self.limit_mib = rate;
+        self
     }
 
     async fn connect(&self, addr: SocketAddrV6) -> io::Result<TlsStream<TcpStream>> {
         let socket = TcpSocket::new_v6()?;
         // Best effort: a kernel cap (wmem_max) only makes it smaller.
-        let _ = socket.set_send_buffer_size(SEND_BUFFER);
+        let _ = socket.set_send_buffer_size(match self.limit_mib { 0 => SEND_BUFFER, 1..=3 => 128 << 10, _ => 512 << 10 });
         let stream: TcpStream = timeout(CONNECT_TIMEOUT, socket.connect(addr.into()))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
@@ -168,20 +231,35 @@ impl Sender {
         &self,
         addr: SocketAddrV6,
         payload: &Payload,
-        prepared: Option<Prepared>,
+        mut prepared: Option<Prepared>,
         events: Option<mpsc::UnboundedSender<Event>>,
     ) -> io::Result<Outcome> {
-        let (offer, archive, compressor) = match (payload, prepared) {
+        self.send_reusing(addr, payload, &mut prepared, events).await
+    }
+
+    /// A refused connection leaves the archive untouched. Once connected, consume it
+    /// before emitting /Ask so the caller cannot accidentally repeat a file offer.
+    pub async fn send_reusing(
+        &self,
+        addr: SocketAddrV6,
+        payload: &Payload,
+        prepared: &mut Option<Prepared>,
+        events: Option<mpsc::UnboundedSender<Event>>,
+    ) -> io::Result<Outcome> {
+        if matches!(payload, Payload::Files(_)) && prepared.is_none() {
+            return Err(invalid("a file share needs its archive".into()));
+        }
+        let mut tls = self.connect(addr).await?;
+        let (offer, archive, compressor) = match (payload, prepared.take()) {
             (Payload::Urls(urls), _) => (Offer::Urls(urls.clone()), None, Compressor::Gzip),
-            (Payload::Files(_), Some(p)) => (p.offer, Some((p.file, p.len)), p.compressor),
+            (Payload::Files(_), Some(p)) => (p.offer, Some((p.body, p.len)), p.compressor),
             (Payload::Files(_), None) => return Err(invalid("a file share needs its archive".into())),
         };
         let transfer_id = uuid_v4()?;
         let body = archive.as_ref().map(|(_, len)| (compressor, *len));
         let mut transfer = Transfer::new(&self.config, &transfer_id, &offer, body);
-        let mut archive = archive.map(|(file, _)| tokio::fs::File::from_std(file));
+        let mut archive = archive;
 
-        let mut tls = self.connect(addr).await?;
         let mut buf = vec![0; 16 << 10];
         let mut timer: Option<Instant> = None;
         let mut eof = false;
@@ -202,8 +280,8 @@ impl Sender {
                         }
                     }
                     Action::SendUpload(head) => {
-                        let file = archive.as_mut().expect("a file share has an archive");
-                        match upload(&mut tls, &head, file, events.as_ref()).await {
+                        let file = archive.take().expect("a file share has an archive");
+                        match upload(&mut tls, &head, file, events.as_ref(), self.limit_mib).await {
                             Ok(()) => transfer.upload_sent(),
                             Err(e) => {
                                 // The receiver may have refused and closed;
@@ -254,27 +332,100 @@ async fn read_response<S: AsyncReadExt + Unpin>(stream: &mut S) -> io::Result<se
     }
 }
 
+enum Body {
+    Spool(File),
+    Single(Box<dyn Read + Send>, u64, Compressor),
+}
+
+impl Body {
+    // Run only after /Ask is accepted. A bounded queue lets disk reads overlap TLS writes.
+    fn produce(self, tx: mpsc::Sender<Vec<u8>>) -> io::Result<()> {
+        let mut out = Vec::with_capacity(UPLOAD_CHUNK + 128);
+        let send = |bytes| tx.blocking_send(bytes).map_err(|_| io::ErrorKind::BrokenPipe);
+        match self {
+            Body::Spool(mut file) => loop {
+                out.resize(UPLOAD_CHUNK, 0);
+                let n = file.read(&mut out)?;
+                if n == 0 { break }
+                out.truncate(n);
+                send(out)?;
+                out = Vec::new();
+            },
+            Body::Single(mut input, mut left, kind) => {
+                let gzip = kind == Compressor::Gzip;
+                let mut crc = flate2::Crc::new();
+                if gzip { out.extend([31, 139, 8, 0, 0, 0, 0, 0, 0, 255]); }
+                while left > 0 {
+                    let n = left.min(if gzip { 65535 } else { 65536 }) as usize;
+                    left -= n as u64;
+                    if gzip {
+                        // RFC 1951 stored block, including BFINAL, LEN and NLEN.
+                        out.push(u8::from(left == 0));
+                        out.extend((n as u16).to_le_bytes());
+                        out.extend((!(n as u16)).to_le_bytes());
+                    } else {
+                        // DVZ-1 stored chunk: the high bit marks uncompressed bytes.
+                        out.extend((0x8000_0000 | n as u32).to_be_bytes());
+                    }
+                    let start = out.len();
+                    out.resize(start + n, 0);
+                    input.read_exact(&mut out[start..])?;
+                    if gzip {
+                        crc.update(&out[start..]);
+                        if left == 0 {
+                            out.extend(crc.sum().to_le_bytes());
+                            out.extend(crc.amount().to_le_bytes());
+                        }
+                    }
+                    if out.len() >= UPLOAD_CHUNK || left == 0 {
+                        send(out)?;
+                        out = Vec::with_capacity(UPLOAD_CHUNK + 128);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 async fn upload<S: AsyncWriteExt + Unpin>(
     stream: &mut S,
     head: &[u8],
-    file: &mut tokio::fs::File,
+    (body, total): (Body, u64),
     events: Option<&mpsc::UnboundedSender<Event>>,
+    limit_mib: u32,
 ) -> io::Result<()> {
-    let total = file.metadata().await?.len();
     write(stream, head).await?;
-    let mut buf = vec![0; UPLOAD_CHUNK];
+    let (tx, mut rx) = mpsc::channel(2);
+    let reader = tokio::task::spawn_blocking(move || body.produce(tx));
     let mut sent = 0;
-    loop {
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
+    let mut wake_delay = Duration::ZERO;
+    while let Some(chunk) = rx.recv().await {
+        if limit_mib > 0 {
+            // Pace only after acceptance. Never catch up with a burst after a stall.
+            let rate = f64::from(limit_mib) * 1048576.0;
+            for part in chunk.chunks(if limit_mib <= 3 { 32 << 10 } else { chunk.len().max(1) }) {
+                let interval = Duration::from_secs_f64(part.len() as f64 / rate);
+                let deadline = tokio::time::Instant::now() + interval.saturating_sub(wake_delay);
+                write(stream, part).await?;
+                if deadline > tokio::time::Instant::now() {
+                    tokio::time::sleep_until(deadline).await;
+                    // Compensate for timer rounding only, never a blocked socket.
+                    wake_delay = deadline.elapsed().min(Duration::from_millis(2));
+                } else {
+                    wake_delay = Duration::ZERO;
+                }
+            }
+        } else {
+            write(stream, &chunk).await?;
         }
-        write(stream, &buf[..n]).await?;
-        sent += n as u64;
+        sent += chunk.len() as u64;
         if let Some(events) = events {
             let _ = events.send(Event::Progress(Progress { sent, total }));
         }
     }
+    reader.await.map_err(io::Error::other)??;
+    if sent != total { return Err(io::ErrorKind::UnexpectedEof.into()) }
     Ok(())
 }
 
@@ -309,14 +460,15 @@ fn uuid_v4() -> io::Result<String> {
 /// Builds the `/Ask` offer for `paths` and compresses their archive into a
 /// temporary file, returning it rewound with its length.
 pub fn prepare(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer, File, u64)> {
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(paths.len());
+    let mut names = std::collections::HashSet::with_capacity(paths.len());
     for path in paths {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| invalid(format!("{} has no UTF-8 file name", path.display())))?;
         RelPath::file_name(name).map_err(|e| invalid(e.to_string()))?;
-        if items.iter().any(|(n, _): &(String, PathBuf)| n == name) {
+        if !names.insert(name) {
             return Err(invalid(format!("two items are called {name}")));
         }
         items.push((name.to_string(), path.clone()));

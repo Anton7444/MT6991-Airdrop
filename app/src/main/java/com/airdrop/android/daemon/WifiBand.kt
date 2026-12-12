@@ -30,5 +30,8 @@ object WifiBand {
         Shared,
     }
 
+    fun paceUpload(mhz: Int, priority: Boolean, pinned149: Boolean, pause: Boolean) =
+        priority && pinned149 && !pause && fit(mhz) == Fit.Shared
+
     fun fit(mhz: Int): Fit = if (bandOf(mhz) == Band.G5 && mhz != 5745) Fit.Shared else Fit.Full
 }

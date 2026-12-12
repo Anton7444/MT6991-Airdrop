@@ -42,24 +42,41 @@ internal object SessionGuard {
     }
 
     private val TIME = Regex("^(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?Z)")
+    private val DELIVERED = Regex(" delivered (\\d+)")
     private val RX_DATA = Regex("rx_data (\\d+)")
 
     /** What one read of the log's tail says: the session start, the last answered lookup, and rx_data samples. */
-    class Snapshot(val sessionUpAt: Long?, val lastSeenAt: Long?, val rxSamples: List<Pair<Long, Long>>)
+    class Snapshot(
+        val sessionUpAt: Long?,
+        val lastSeenAt: Long?,
+        val rxSamples: List<Pair<Long, Long>>,
+        private val delivered: List<Pair<Long, Long>>,
+    ) {
+        fun flow(now: Long): Pair<Long?, Long?> {
+            // Raw traffic keeps idle refresh off, but dropped frames are not unanswered lookups.
+            val raw = dataFlow(rxSamples, now)
+            return if (delivered.isEmpty()) raw else dataFlow(delivered, now).first to raw.second
+        }
+    }
 
     fun parse(tail: String): Snapshot {
         var up: Long? = null
         var seen: Long? = null
         val rx = ArrayList<Pair<Long, Long>>()
+        val delivered = ArrayList<Pair<Long, Long>>()
         for (line in tail.lineSequence()) {
             val t = TIME.find(line)?.groupValues?.get(1)?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: continue
             when {
-                line.contains("session up as") -> { up = t; seen = null; rx.clear() }
+                line.contains("session up as") -> { up = t; seen = null; rx.clear(); delivered.clear() }
                 line.contains("seen by ") -> seen = t
-                line.contains(" STATS ") -> RX_DATA.find(line)?.groupValues?.get(1)?.toLongOrNull()?.let { rx += t to it }
+                line.contains("session down") -> { up = null; seen = null; rx.clear(); delivered.clear() }
+                line.contains(" STATS ") -> {
+                    RX_DATA.find(line)?.groupValues?.get(1)?.toLongOrNull()?.let { rx += t to it }
+                    DELIVERED.find(line)?.groupValues?.get(1)?.toLongOrNull()?.let { delivered += t to it }
+                }
             }
         }
-        return Snapshot(up, seen, rx)
+        return Snapshot(up, seen, rx, delivered)
     }
 
     /** From rx_data samples: (how long data has flowed without a pause, when data last arrived). */
@@ -69,9 +86,10 @@ internal object SessionGuard {
         var runStart: Long? = null
         for (i in 1 until samples.size) {
             val (t, v) = samples[i]
-            val grew = v > samples[i - 1].second
-            if (grew) {
-                if (runStart == null) runStart = samples[i - 1].first
+            val (previousTime, previousValue) = samples[i - 1]
+            if (v > previousValue) {
+                if (t - previousTime !in 1L..15_000L) runStart = null
+                else if (runStart == null) runStart = previousTime
                 lastGrowth = t
             } else runStart = null
         }

@@ -53,9 +53,7 @@ step_back_until=0
 #   Wi-Fi on 2.4 GHz    -> 149 (other band, full speed)
 #   Wi-Fi off           -> 149
 # channel-pin (written by the app) overrides this with 6 or 149, for Macs whose
-# AWDL can only listen on one channel. AWDL lives on 6, 44 and 149 only: the
-# daemon has no frequency for anything else, so a stale "48" pin (from 1.0.26)
-# is removed and the choice goes back to the rule above. With the
+# AWDL can only listen on one channel. An obsolete pin is removed. With the
 # "faster sends" option a send turns coexistence off for its duration, which
 # moves it to 149 and pauses Wi-Fi until the send is over.
 wifi_freq() { iw dev wlan0 link 2>/dev/null | awk '/^[[:space:]]*freq:/ { print int($2); exit }'; }
@@ -64,6 +62,7 @@ preferred_channel() {
         6) [ -x "$PROFILE_6" ] && { echo 6; return; } ;;
         149) echo 149; return ;;
         48) rm -f "$S/channel-pin" ;;
+        ?*) echo 149; return ;;
     esac
     [ -x "$PROFILE_6" ] || { echo 149; return; }
     # Coexistence off: the app's "faster sends" option has Wi-Fi step aside for a
@@ -591,6 +590,7 @@ while true; do
             CH=$channel
             rm -f "$MARK"
             idle_start_at=0
+            last_rx=""
             log "selected AirDrop channel $CH for the current Wi-Fi band"
         else
             log "could not stop the previous daemon for a channel change"
@@ -633,6 +633,7 @@ while true; do
         if [ "$newch" != "$CH" ] && stop_owly; then
             CH=$newch
             idle_start_at=0
+            last_rx=""
             if [ -n "$stepped_back" ] && [ "$CH" = 6 ] && [ -e /sys/class/net/wonder0 ]; then
                 clear_awdl
                 iw dev wonder0 set channel 6 2>>"$LOG" || ip link set wonder0 down 2>>"$LOG"

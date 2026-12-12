@@ -3,7 +3,9 @@ package com.airdrop.android.daemon
 /** Pure timeout rules for the transfer watchdog, kept free of Android types so they can be unit-tested. */
 internal object Watchdog {
     const val SEND_RESPONSE_MS = 20_000L
-    const val ASK_ANSWER_MS = 90_000L
+    // Asking includes archive preparation, channel changes and discovery before the
+    // receiver gets its 120 s to answer. The 20 s bridge response limit is independent.
+    const val ASK_ANSWER_MS = 120_000L + 90_000L
     const val SEND_STALL_MS = 45_000L
     const val RECV_START_MS = 8_000L
     const val RECV_STALL_MS = 60_000L
@@ -75,5 +77,25 @@ internal object ShareMode {
         share == 0 -> Action.FollowOff
         recentFixes >= FIX_MAX -> Action.GiveUp
         else -> Action.Restore
+    }
+}
+
+/** The bridge uses distinct policies so a saved Auto preference cannot pause pinned Wi-Fi. */
+internal enum class SendWifi {
+    Keep, Switch, Pause;
+
+    fun eligible(bytes: Long, mhz: Int): Boolean =
+        this != Keep && mhz in 5000..5899 && mhz != 5745 &&
+            (bytes >= 100_000_000L || (this == Switch && bytes < 0))
+
+    fun ready(restarted: Boolean, elapsed: Long): Boolean =
+        this == Pause || restarted || elapsed > 15_000L
+
+    companion object {
+        fun of(auto: Boolean, pinned: Boolean) = when {
+            pinned -> Pause
+            auto -> Switch
+            else -> Keep
+        }
     }
 }

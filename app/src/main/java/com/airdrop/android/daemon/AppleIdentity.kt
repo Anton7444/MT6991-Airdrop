@@ -34,7 +34,7 @@ object AppleIdentity {
     )
 
     /** A device that answered the identity search. */
-    data class Target(val mac: String, val name: String, val address: String, val port: String, val flags: String)
+    data class Target(val mac: String, val name: String, val address: String, val port: String, val flags: String, val publicPeer: Boolean = false, val limitMiB: Int = 0)
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
@@ -337,18 +337,26 @@ object AppleIdentity {
      * [report] gets the state, the bytes sent, the total and an error text.
      */
     fun send(target: Target, items: List<String>, cancelled: () -> Boolean, report: (SendState, Long, Long, String) -> Unit) {
-        DiagLog.i(TAG, "identity send to ${Redact.name(target.name)} (${Redact.mac(target.mac)}): ${items.size} item(s)")
-        val cmd = "echo PID \$\$; exec ${quote(bin)} send ${quote(dir.path)} $IFACE ${quote(target.address)} " +
+        val mode = when {
+            !target.publicPeer -> "send"
+            target.limitMiB > 0 -> "send-public-paced ${target.limitMiB}"
+            else -> "send-public"
+        }
+        DiagLog.i(TAG, "$mode to ${Redact.name(target.name)} (${Redact.mac(target.mac)}): ${items.size} item(s)")
+        val cmd = "echo PID \$\$; exec ${quote(bin)} $mode ${quote(dir.path)} $IFACE ${quote(target.address)} " +
             "${quote(target.port)} ${quote(target.flags)} ${quote(deviceName())} ${quote(target.name)} " + items.joinToString(" ") { quote(it) }
         lastSend[target.mac] = SystemClock.elapsedRealtime()
         var ended = false
         var failure = ""
+        var ownPid: Int? = null
         stream(cmd, 6 * 3600L) { line ->
             val f = line.split('\t')
             when {
                 line.startsWith("PID ") -> line.substring(4).toIntOrNull()?.let {
-                    sending[target.mac] = it
-                    if (cancelled()) cancel(target.mac)
+                    ownPid = it
+                    synchronized(sending) {
+                        if (cancelled()) stopSender(it) else sending[target.mac] = it
+                    }
                 }
                 f[0] == "ACCEPTED" -> report(SendState.Sending, 0, 0, "")
                 f[0] == "PROGRESS" && f.size >= 3 -> report(SendState.Sending, f[1].toLongOrNull() ?: 0, f[2].toLongOrNull() ?: 0, "")
@@ -365,7 +373,7 @@ object AppleIdentity {
                 else -> Unit
             }
         }
-        sending.remove(target.mac)
+        ownPid?.let { sending.remove(target.mac, it) }
         lastSend[target.mac] = SystemClock.elapsedRealtime()
         if (!ended) report(
             SendState.Failed, 0, 0,
@@ -375,7 +383,11 @@ object AppleIdentity {
     }
 
     fun cancel(mac: String) {
-        val pid = sending.remove(mac) ?: return
+        val pid = synchronized(sending) { sending.remove(mac) } ?: return
+        stopSender(pid)
+    }
+
+    private fun stopSender(pid: Int) {
         Thread { su("tr '\\0' ' ' < /proc/$pid/cmdline | grep -q libairid && kill -9 $pid") }.start()
     }
 

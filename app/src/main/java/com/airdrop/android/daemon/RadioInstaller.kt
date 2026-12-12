@@ -145,7 +145,8 @@ object RadioInstaller {
                 Failure.Unpack(out.trim().takeLast(500))
             } else {
                 prefs.edit().putBoolean(KEY_OURS, true).apply()
-                start(enableAirDrop = true)
+                // Keep AirDrop off during an update if the user switched it off.
+                start(enableAirDrop = owned == 0 || Hub.airdrop.value)
                 null
             }
         } catch (e: Exception) {

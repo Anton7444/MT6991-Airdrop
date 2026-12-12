@@ -219,7 +219,13 @@
     <string name="auto_open_sub">檔案一收到就打開。</string>
     <string name="fast_send_title">傳送時加速</string>
     <string name="fast_send_sub">AirDrop 在 2.4 GHz 待命時，100 MB 以上的傳送會切到 5 GHz 全速，期間 Wi-Fi 暫停。正在下載時不切換。</string>
-    <string name="fast_send_auto_only">僅在頻道設為「自動」時可用。</string>
+    <string name="fast_send_auto_only">請選擇「自動」或「5 GHz (149)」。</string>
+    <string name="wide_send_title">嘗試 80 MHz 傳送</string>
+    <string name="wide_send_sub">需無線服務 1.0.28。只在頻道 149 上傳時嘗試加寬。若傳輸卡住或上網變慢，請關閉。</string>
+    <string name="wifi_priority_title">手動限制傳送速度</string>
+    <string name="wifi_priority_sub">預設關閉。在不同 5 GHz 頻道時，限制傳給「所有人」的單一大檔串流速度。無法保證上網頻寬。</string>
+    <string name="pause_wifi_title">傳送大檔時暫停 Wi-Fi</string>
+    <string name="pause_wifi_sub">傳送 100 MB 以上的檔案時，AirDrop 維持在 149。若其他 5 GHz 頻道的 Wi-Fi 流量低，會要求暫停 Wi-Fi，期間可能無法上網。</string>
     <string name="wifi_none">Wi-Fi：未連線</string>
     <string name="wifi_on_band">Wi-Fi：%1$s GHz 頻道 %2$d</string>
     <string name="airdrop_on_channel">AirDrop：頻道 %1$d（%2$s GHz）</string>

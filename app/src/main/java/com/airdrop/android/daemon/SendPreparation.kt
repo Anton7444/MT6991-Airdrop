@@ -22,6 +22,25 @@ internal class SendPreparation {
     // Allocate once per batch, only for streams that need a buffered copy.
     private val buffer by lazy { ByteArray(256 * 1024) }
 
+    /** My Files may hide _data. Try the already granted descriptor before copying.
+     * A pipe, slice or transformed file stays on the original bounded input stream. */
+    fun stage(resolver: android.content.ContentResolver, uri: android.net.Uri, size: Long,
+              target: java.io.File, link: (String, Long) -> Boolean, progress: () -> Unit = {}): Boolean {
+        checkActive()
+        val afd = resolver.openAssetFileDescriptor(uri, "r", signal) ?: error("Cannot open shared file")
+        afd.use {
+            val fd = afd.parcelFileDescriptor
+            val length = fd.statSize
+            if (uri.scheme == "content" && wholeSource(afd.startOffset, afd.declaredLength, length, size)) {
+                val path = runCatching { android.system.Os.readlink("/proc/self/fd/${fd.fd}") }.getOrNull()
+                val root = mediaRootPath(path)
+                if (root != null && daemonReadsInPlace(root) && link(root, length)) return true
+            }
+            copy(afd.createInputStream(), target, progress)
+            return false
+        }
+    }
+
     fun copy(input: java.io.InputStream, target: java.io.File, progress: () -> Unit = {}) {
         attach(input)
         try {
@@ -120,3 +139,68 @@ internal fun daemonReadsInPlace(path: String): Boolean = path.startsWith("/data/
 internal fun isMediaRootPath(path: String): Boolean =
     Regex("^/data/media/\\d+/.+").matches(path) && '\u0000' !in path &&
         path.split('/').none { it == ".." || it == "." }
+
+/** Allocate names once per batch, including links that this process cannot follow. */
+internal class SendNames(private val firstSuffix: Int = 1) {
+    private val next = HashMap<String, Int>()
+
+    fun claim(raw: String): String {
+        val name = safeName(raw.replace('/', '_'))
+        val key = name.lowercase()
+        var n = next.putIfAbsent(key, firstSuffix) ?: return name
+        val dot = name.lastIndexOf('.')
+        val split = if (dot > 0 && dot < name.lastIndex) dot else name.length
+        val stem = name.substring(0, split)
+        val ext = name.substring(split)
+        while (true) {
+            val candidate = "$stem (${n++})$ext"
+            if (next.putIfAbsent(candidate.lowercase(), firstSuffix) == null) {
+                next[key] = n
+                return candidate
+            }
+        }
+    }
+}
+
+// One regular large file can go straight to /Ask with a known archive length.
+private val peerMac = Regex("(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
+internal fun streamSingle(mac: String, size: Long, files: Int, urls: Int): Boolean =
+    files == 1 && urls == 0 && size in 16_777_216L until (8L shl 30) && peerMac.matches(mac)
+
+internal fun wholeSource(offset: Long, declared: Long, actual: Long, expected: Long): Boolean =
+    offset == 0L && actual > 0 && (declared == -1L || declared == actual) && (expected < 0 || expected == actual)
+
+/** Keep the original display name independent of the backing file and the shell's encoding. */
+internal fun panelArguments(staged: String, direct: String?, size: Long): List<String> {
+    val source = direct?.takeIf(::daemonReadsInPlace) ?: staged
+    val encoder = java.util.Base64.getUrlEncoder().withoutPadding()
+    fun encode(value: String) = encoder.encodeToString(value.toByteArray())
+    return listOf(size.toString(), encode(java.io.File(staged).name), encode(source))
+}
+
+/** A cancelled card stays closed until the user starts another send to that peer. */
+internal class CardSends {
+    enum class Owner { App, Daemon }
+    private val owners = mutableMapOf<String, Owner>()
+    private val cancelled = mutableSetOf<String>()
+
+    @Synchronized fun begin(mac: String) {
+        cancelled.remove(mac)
+        owners.remove(mac)
+    }
+
+    @Synchronized fun blocked(mac: String) = mac in cancelled
+
+    @Synchronized fun progress(mac: String, fromApp: Boolean): Boolean {
+        if (mac in cancelled) return false
+        if (fromApp || mac !in owners) owners[mac] = if (fromApp) Owner.App else Owner.Daemon
+        return true
+    }
+
+    @Synchronized fun finish(mac: String) { owners.remove(mac) }
+
+    @Synchronized fun cancel(mac: String): Owner? {
+        cancelled.add(mac)
+        return owners.remove(mac)
+    }
+}

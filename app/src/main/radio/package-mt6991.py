@@ -138,9 +138,7 @@ def hasty_ask(daemon: bytes) -> bytes:
     pack_into("<Q", original, ASK_TIMEOUT, 20)
     return bytes(original)
 
-# Channels a profile can be built for besides the daemon's own 149. AWDL uses
-# only 6, 44 and 149, and the daemon has no frequency for any other channel
-# (a profile for 48 never brought a session up).
+# Channels a profile can be built for besides the daemon's own 149. Only the 2.4 GHz fallback is bundled.
 PROFILE_CHANNELS = (6,)
 
 def channel_daemon(daemon: bytes, channel: int) -> bytes:
@@ -161,8 +159,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.21-mt6991",
-        "versionCode=120",
+        "version=1.0.31-mt6991",
+        "versionCode=131",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
