@@ -49,7 +49,7 @@ PROFILE_6=$MODDIR/profiles/6/owly
 #   Wi-Fi on 2.4 GHz    -> 149 (other band, full speed)
 #   Wi-Fi off           -> 149
 # channel-pin (written by the app) overrides this with 6 or 149, for Macs whose
-# AWDL can only listen on one channel (Hackintosh Wi-Fi cards). With the
+# AWDL can only listen on one channel. With the
 # "faster sends" option a send turns coexistence off for its duration, which
 # moves it to 149 and pauses Wi-Fi until the send is over.
 wifi_freq() { iw dev wlan0 link 2>/dev/null | awk '/^[[:space:]]*freq:/ { print int($2); exit }'; }

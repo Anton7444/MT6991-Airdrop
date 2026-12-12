@@ -206,7 +206,7 @@ object Hub {
 
     /**
      * The AirDrop channel. Auto never takes Wi-Fi's band from it (see owly-watch.sh); the pins are for a Mac
-     * whose AWDL listens on one channel only, such as a Hackintosh card, which uses its Wi-Fi channel or 6.
+     * whose AWDL listens on one channel only.
      */
     enum class Channel(val pin: String?) { Auto(null), Ch6("6"), Ch149("149") }
 

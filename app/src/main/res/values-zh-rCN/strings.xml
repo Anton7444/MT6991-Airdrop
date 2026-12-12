@@ -168,7 +168,7 @@
     <string name="report_saved">报告已保存到 %1$s</string>
     <string name="report_failed">无法保存报告</string>
     <string name="id_title">Apple ID 身份（仅限联系人）</string>
-    <string name="id_intro">导入用 airdrop-keychain-extractor 从 Mac 导出的三个文件。文件只存放在本应用的私有空间。</string>
+    <string name="id_intro">导入用 airdrop-keychain-extractor 从 Mac 导出的三个文件。</string>
     <string name="id_password">key.pem 密码（如有）</string>
     <string name="id_import">导入</string>
     <string name="id_imported">已导入。证书有效期至 %1$s。</string>
@@ -199,7 +199,7 @@
     <string name="channel_auto">自动</string>
     <string name="channel_auto_sub">自动选择不影响 Wi-Fi 的信道。</string>
     <string name="channel_6">2.4 GHz (6)</string>
-    <string name="channel_6_sub">较慢（约 4 MB/s）。黑苹果找不到这台时使用。</string>
+    <string name="channel_6_sub">较慢（约 4 MB/s）。</string>
     <string name="channel_149">5 GHz (149)</string>
     <string name="channel_149_sub">最快，但 Wi-Fi 在其他 5 GHz 信道时会被拖慢。</string>
     <string name="name_title">AirDrop 名称</string>
