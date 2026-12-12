@@ -61,6 +61,8 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import com.airdrop.android.BuildConfig
 import com.airdrop.android.update.Updater
+import com.airdrop.android.daemon.SaveDirs
+import com.airdrop.android.daemon.DiagLog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -695,10 +697,10 @@ fun InboxScreen(padding: PaddingValues) {
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(files, key = { it.name + it.modified }) { f ->
+                items(files, key = { it.dir + "/" + it.name + it.modified }) { f ->
                     val ms = if (f.modified < 10_000_000_000L) f.modified * 1000 else f.modified
                     ListItem(
-                        modifier = Modifier.clip(MaterialTheme.shapes.large).clickable { Received.openFile(ctx, f.name) },
+                        modifier = Modifier.clip(MaterialTheme.shapes.large).clickable { Received.openFile(ctx, f.dir + "/" + f.name, exact = true) },
                         leadingContent = { FileGlyph(f.name) },
                         headlineContent = {
                             Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
@@ -739,53 +741,45 @@ fun SettingsScreen(padding: PaddingValues) {
 
             IdentityCard()
 
-            val policy by Hub.policy.collectAsStateWithLifecycle()
+            NameCard()
+
+            SaveFolderCard()
+
+            val channel by Hub.channel.collectAsStateWithLifecycle()
             SettingsCard(
                 icon = Icons.Rounded.Wifi,
                 accent = MaterialTheme.colorScheme.primaryContainer,
                 onAccent = MaterialTheme.colorScheme.onPrimaryContainer,
-                title = stringResource(R.string.policy_title),
+                title = stringResource(R.string.wifi_title),
                 body = when {
                     coexRequestFailed -> stringResource(R.string.coex_request_failed)
-                    !connected -> stringResource(R.string.coex_radio_offline)
-                    !status.coexAvailable || (status.coexWanted && !status.coexActive) ->
+                    connected && (!status.coexAvailable || (status.coexWanted && !status.coexActive)) ->
                         status.coexReason.ifBlank { stringResource(R.string.coex_unavailable) }
-                    else -> stringResource(R.string.policy_body)
+                    else -> stringResource(R.string.wifi_body)
                 },
                 ok = connected && status.coexWanted && status.coexActive,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.coex_title),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Switch(
-                        checked = status.coexWanted,
-                        onCheckedChange = Hub::setCoex,
-                        enabled = connected && (status.coexAvailable || status.coexWanted),
-                    )
-                }
                 val modes = listOf(
-                    Hub.WifiPolicy.KeepWifi to (R.string.policy_keep to R.string.policy_keep_sub),
-                    Hub.WifiPolicy.Yield to (R.string.policy_yield to R.string.policy_yield_sub),
+                    Hub.Channel.Auto to (R.string.channel_auto to R.string.channel_auto_sub),
+                    Hub.Channel.Ch6 to (R.string.channel_6 to R.string.channel_6_sub),
+                    Hub.Channel.Ch149 to (R.string.channel_149 to R.string.channel_149_sub),
                 )
                 Text(
-                    stringResource(R.string.policy_during),
+                    stringResource(R.string.channel_title),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    modes.forEach { (p, labels) ->
+                    modes.forEach { (c, labels) ->
                         FilterChip(
-                            selected = policy == p,
-                            onClick = { Hub.setPolicy(p) },
+                            selected = channel == c,
+                            onClick = { Hub.setChannel(c) },
                             label = { Text(stringResource(labels.first)) },
                         )
                     }
                 }
                 Text(
-                    stringResource(modes.first { it.first == policy }.second.second),
+                    stringResource(modes.first { it.first == channel }.second.second),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -794,6 +788,101 @@ fun SettingsScreen(padding: PaddingValues) {
             UpdateCard()
             LanguageCard()
             UninstallCard()
+        }
+    }
+}
+
+@Composable
+private fun NameCard() {
+    val saved by Hub.airDropName.collectAsStateWithLifecycle()
+    val device = remember { Hub.systemName() }
+    var text by remember(saved) { mutableStateOf(saved) }
+    SettingsCard(
+        icon = Icons.Rounded.Smartphone,
+        accent = MaterialTheme.colorScheme.secondaryContainer,
+        onAccent = MaterialTheme.colorScheme.onSecondaryContainer,
+        title = stringResource(R.string.name_title),
+        body = stringResource(R.string.name_body, saved.ifBlank { device }),
+        ok = false,
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it.take(63) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text(device) },
+            label = { Text(stringResource(R.string.name_field)) },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { Hub.setAirDropName(text) }, enabled = text.trim() != saved) {
+                Text(stringResource(R.string.name_save))
+            }
+            if (saved.isNotBlank()) {
+                TextButton(onClick = { text = ""; Hub.setAirDropName("") }) { Text(stringResource(R.string.name_reset)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SaveFolderCard() {
+    val ctx = LocalContext.current
+    var media by remember { mutableStateOf(SaveDirs.mediaDir(ctx)) }
+    var other by remember { mutableStateOf(SaveDirs.otherDir(ctx)) }
+    var autoOpen by remember { mutableStateOf(Hub.autoOpenReceived) }
+    var picking by remember { mutableStateOf<String?>(null) }
+    val badFolder = stringResource(R.string.save_folder_internal_only)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val which = picking
+        picking = null
+        if (uri == null || which == null) return@rememberLauncherForActivityResult
+        val dir = SaveDirs.fromTreeId(runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrNull())
+        if (dir == null) {
+            android.widget.Toast.makeText(ctx, badFolder, android.widget.Toast.LENGTH_LONG).show()
+            return@rememberLauncherForActivityResult
+        }
+        if (which == "media") { SaveDirs.setMediaDir(ctx, dir); media = dir } else { SaveDirs.setOtherDir(ctx, dir); other = dir }
+        DiagLog.i("AirDrop", "received ${which} files now go to ${dir.substringBefore('/')}/…")
+    }
+    SettingsCard(
+        icon = Icons.Rounded.Folder,
+        accent = MaterialTheme.colorScheme.tertiaryContainer,
+        onAccent = MaterialTheme.colorScheme.onTertiaryContainer,
+        title = stringResource(R.string.save_folder_title),
+        body = stringResource(R.string.save_folder_body),
+        ok = false,
+    ) {
+        listOf(
+            Triple("media", R.string.save_folder_media, media),
+            Triple("other", R.string.save_folder_other, other),
+        ).forEach { (which, label, dir) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(label), style = MaterialTheme.typography.bodyLarge)
+                    Text(dir, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = {
+                    picking = which
+                    runCatching { picker.launch(null) }.onFailure { picking = null }
+                }) { Text(stringResource(R.string.save_folder_change)) }
+            }
+        }
+        if (media != SaveDirs.DEFAULT || other != SaveDirs.DEFAULT) {
+            TextButton(onClick = {
+                SaveDirs.setMediaDir(ctx, null); SaveDirs.setOtherDir(ctx, null)
+                media = SaveDirs.DEFAULT; other = SaveDirs.DEFAULT
+            }) { Text(stringResource(R.string.save_folder_reset)) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.auto_open_title), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    stringResource(R.string.auto_open_sub),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = autoOpen, onCheckedChange = { autoOpen = it; Hub.autoOpenReceived = it })
         }
     }
 }

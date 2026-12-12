@@ -44,7 +44,7 @@ data class Incoming(
     val singleName: String? get() = if (fileNames.size + urls.size == 1) (fileNames.firstOrNull() ?: urls.firstOrNull()) else null
 }
 
-data class InboxFile(val name: String, val size: Long, val modified: Long)
+data class InboxFile(val name: String, val size: Long, val modified: Long, val dir: String = SaveDirs.STAGING)
 
 sealed interface Event {
     data class Peers(val peers: List<Peer>) : Event

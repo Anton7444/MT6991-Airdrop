@@ -87,6 +87,7 @@ object Hub {
      * share app, turns it on and scopes it (once per app run), then restarts the share app to load it.
      */
     private fun refreshLsposedNow() {
+        if (_rootOk.value != true) return
         var info = RadioInstaller.lsposed(ctx)
         if (info.dbFound && !(info.known && info.enabled && info.scoped) && !lsposedGrantTried) {
             lsposedGrantTried = true
@@ -104,8 +105,79 @@ object Hub {
 
     fun refreshRoot() = once(rootBusy, "airdrop-root") {
         val ok = RadioInstaller.hasRoot()
-        _rootOk.value = ok
+        setRoot(ok)
         _moduleVersion.value = if (ok) RadioInstaller.installedVersion() else null
+    }
+
+    /**
+     * Records the result of a root check. Root granted while the app runs (KernelSU and Magisk both allow
+     * that without restarting the app) used to go unnoticed by everything that had tried root once at start:
+     * the token for the share module, the battery exemptions and the LSPosed setup. They are redone here
+     * the first time root works, so no reopen is needed.
+     */
+    private fun setRoot(ok: Boolean) {
+        val was = _rootOk.value
+        _rootOk.value = ok
+        if (ok && was != true && rootSetupDone.compareAndSet(false, true)) {
+            if (was == false) DiagLog.i(TAG, "root was granted while the app was running; finishing setup")
+            Thread({ rootSetup() }, "airdrop-root-setup").start()
+        }
+    }
+
+    private val rootSetupDone = java.util.concurrent.atomic.AtomicBoolean()
+
+    /** The name of the device itself, as Bluetooth and the hotspot show it. */
+    fun systemName(): String =
+        runCatching { Settings.Global.getString(ctx.contentResolver, Settings.Global.DEVICE_NAME) }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
+
+    private val _airDropName = MutableStateFlow("")
+    /** The name chosen for AirDrop, or "" to use [systemName]. */
+    val airDropName: StateFlow<String> = _airDropName
+
+    /** The name others see in their AirDrop list. */
+    fun shownName(): String = _airDropName.value.ifBlank { systemName() }
+
+    fun setAirDropName(name: String) {
+        val n = name.replace(Regex("[\\u0000-\\u001f'\"\\\\]"), "").trim().take(63)
+        if (n == _airDropName.value) return
+        _airDropName.value = n
+        prefs.edit().putString(NAME_KEY, n).apply()
+        DiagLog.i(TAG, if (n.isEmpty()) "AirDrop name follows the device name" else "AirDrop name changed")
+        Thread({
+            if (!RadioInstaller.setAirDropName(shownName())) { DiagLog.w(TAG, "could not store the AirDrop name"); return@Thread }
+            if (!_airdrop.value || !_connected.value) return@Thread
+            // The daemon may read its name only when a session starts: start a new one, and restart the
+            // daemon if even that leaves the old name.
+            lastToggleAt = android.os.SystemClock.elapsedRealtime()
+            RadioInstaller.cycleShareState()
+            Thread.sleep(NAME_SETTLE_MS)
+            refreshStatus()
+            Thread.sleep(1_000)
+            val now = _status.value.name
+            if (now.isNotEmpty() && now != shownName()) {
+                DiagLog.i(TAG, "the daemon kept its old name; restarting it")
+                RadioInstaller.restartDaemon()
+            }
+        }, "airdrop-name").start()
+    }
+
+    private fun rootSetup() {
+        // In this order: the foreground-service type depends on the Bluetooth permission, and a start
+        // refused in the background is allowed once the app is exempt.
+        runCatching { BleWakeAdvertiser.ensurePermissions(ctx) }
+        runCatching { RadioInstaller.protectApp(ctx.packageName) }
+        // The share app hosts the module that raises the receive card; keep the system from restricting it.
+        runCatching { RadioInstaller.protectApp(Ipc.SHARE_PKG) }
+        syncKeepAlive()
+        runCatching { RadioInstaller.provisionToken(ctx, Ipc.appToken(ctx)) }
+        // Follows the device name when no AirDrop name is set, so a renamed device is picked up here.
+        runCatching { RadioInstaller.setAirDropName(shownName()) }
+        _moduleVersion.value = RadioInstaller.installedVersion()
+        lsposedGrantTried = false
+        refreshLsposed()
+        pushPolicy()
+        checkHealthNow()
     }
 
     fun uninstallService(onDone: (String?) -> Unit) {
@@ -132,50 +204,41 @@ object Hub {
     private val _airdrop = MutableStateFlow(false)
     val airdrop: StateFlow<Boolean> = _airdrop
 
-    enum class WifiPolicy { KeepWifi, Yield, StopWifi }
+    /**
+     * The AirDrop channel. Auto never takes Wi-Fi's band from it (see owly-watch.sh); the pins are for a Mac
+     * whose AWDL listens on one channel only, such as a Hackintosh card, which uses its Wi-Fi channel or 6.
+     */
+    enum class Channel(val pin: String?) { Auto(null), Ch6("6"), Ch149("149") }
 
-    private val _policy = MutableStateFlow(WifiPolicy.Yield)
-    val policy: StateFlow<WifiPolicy> = _policy
+    private val _channel = MutableStateFlow(Channel.Auto)
+    val channel: StateFlow<Channel> = _channel
 
-    fun setPolicy(p: WifiPolicy) {
-        _policy.value = p
-        prefs.edit().putString(POLICY_KEY, p.name).apply()
-        pushPolicy()
+    fun setChannel(c: Channel) {
+        _channel.value = c
+        prefs.edit().putString(CHANNEL_KEY, c.name).apply()
+        DiagLog.i(TAG, "AirDrop channel set to $c")
+        Thread({ RadioInstaller.syncChannelPin(c.pin) }, "airdrop-channel").start()
     }
 
+    /**
+     * There is no Wi-Fi policy any more: AirDrop always runs beside Wi-Fi (coexistence on) and never pauses or
+     * slows it. The share module is told not to make Wi-Fi yield for sends, and the old markers are cleared.
+     */
     private fun pushPolicy() {
-        askModule(Intent().putExtra("cmd", "policy").putExtra("yield", _policy.value == WifiPolicy.Yield))
-        // Idle on 5 GHz channel 149 only when Wi-Fi is turned off for transfers. Idling there beside Wi-Fi on
-        // another 5 GHz channel left Wi-Fi with 0.1 Mbps on this chip (17 Mbps with AirDrop off), so "Wi-Fi
-        // yields" waits on channel 6 like "Keep Wi-Fi" and moves to 149 only for a send.
-        Thread({ RadioInstaller.syncChannelMarker(_policy.value == WifiPolicy.StopWifi) }, "airdrop-policy-marker").start()
+        askModule(Intent().putExtra("cmd", "policy").putExtra("yield", false))
+        Thread({
+            RadioInstaller.syncChannelMarker(false)
+            RadioInstaller.syncChannelPin(_channel.value.pin)
+        }, "airdrop-policy-marker").start()
     }
 
     private val policyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun startPolicyEngine() {
         policyScope.launch {
-            combine(_policy, _status, _airdrop, _connected) { p, st, on, up ->
-                p == WifiPolicy.KeepWifi && on && up && st.coexAvailable && !st.coexWanted
+            combine(_status, _airdrop, _connected) { st, on, up ->
+                on && up && st.coexAvailable && !st.coexWanted
             }.distinctUntilChanged().collect { needOn -> if (needOn) setCoex(true) }
-        }
-        policyScope.launch {
-            combine(_policy, _incoming, _outgoing) { p, inc, out ->
-                p == WifiPolicy.StopWifi &&
-                    (inc.any { it.state == ReceiveState.Receiving } || out.values.any { it.state == SendState.Sending })
-            }.distinctUntilChanged().collectLatest { active ->
-                if (active) {
-                    val wifiOn = runCatching { Settings.Global.getInt(ctx.contentResolver, "wifi_on", 0) }.getOrDefault(0) == 1
-                    if (wifiOn) {
-                        prefs.edit().putBoolean(WIFI_OFF_BY_US, true).apply()
-                        RadioInstaller.setWifi(false)
-                    }
-                } else if (prefs.getBoolean(WIFI_OFF_BY_US, false)) {
-                    delay(3_000)
-                    prefs.edit().putBoolean(WIFI_OFF_BY_US, false).apply()
-                    RadioInstaller.setWifi(true)
-                }
-            }
         }
         policyScope.launch {
             combine(_incoming, _outgoing) { inc, out ->
@@ -207,15 +270,22 @@ object Hub {
     }
 
     private const val POLICY_KEY = "wifi_policy"
+    private const val CHANNEL_KEY = "airdrop_channel"
+    private const val NAME_KEY = "airdrop_name"
+    private const val NAME_SETTLE_MS = 6_000L
     private const val WIFI_OFF_BY_US = "wifi_off_by_us"
 
     fun init(app: Context) {
         if (::ctx.isInitialized) return
         ctx = app.applicationContext
         DiagLog.init(ctx)
-        _policy.value = runCatching { WifiPolicy.valueOf(prefs.getString(POLICY_KEY, null) ?: "") }.getOrDefault(WifiPolicy.Yield)
-            // "Turn Wi-Fi off during transfers" is gone: turning Wi-Fi off mid-send took AirDrop's radio down with it.
-            .let { if (it == WifiPolicy.StopWifi) WifiPolicy.Yield else it }
+        _airDropName.value = prefs.getString(NAME_KEY, null).orEmpty()
+        _channel.value = runCatching { Channel.valueOf(prefs.getString(CHANNEL_KEY, null) ?: "") }.getOrDefault(Channel.Auto)
+        if (prefs.getBoolean(WIFI_OFF_BY_US, false)) {
+            // An older build turned Wi-Fi off for a transfer and never got to turn it back on.
+            prefs.edit().putBoolean(WIFI_OFF_BY_US, false).remove(POLICY_KEY).apply()
+            Thread({ RadioInstaller.setWifi(true) }, "airdrop-wifi-restore").start()
+        }
         startPolicyEngine()
         if (!prefs.contains(AIRDROP_KEY)) {
             val already = runCatching { Settings.System.getInt(ctx.contentResolver, SHARE_STATE_KEY, -1) }.getOrDefault(-1) == 1
@@ -226,18 +296,8 @@ object Hub {
         AppleIdentity.init(ctx)
         BleWakeAdvertiser.attach(ctx)
         Notifier.init(ctx)
-        Thread({
-            // In this order: the foreground-service type depends on the Bluetooth permission, and a start
-            // refused in the background is allowed once the app is exempt.
-            runCatching { BleWakeAdvertiser.ensurePermissions(ctx) }
-            runCatching { RadioInstaller.protectApp(ctx.packageName) }
-            // The share app hosts the module that raises the receive card; keep the system from restricting it.
-            runCatching { RadioInstaller.protectApp(Ipc.SHARE_PKG) }
-            syncKeepAlive()
-            runCatching { RadioInstaller.provisionToken(ctx, Ipc.appToken(ctx)) }
-        }, "airdrop-setup").start()
+        // Everything that needs root runs from setRoot, once root is first seen to work.
         refreshRoot()
-        refreshLsposed()
         policyScope.launch { AppleIdentity.targets.collect { publishPeers() } }
         policyScope.launch { AppleIdentity.state.collect { pushModuleState() } }
         client.start()
@@ -263,7 +323,13 @@ object Hub {
             try { Thread.sleep(HEALTH_FIRST_MS) } catch (_: InterruptedException) { return@Thread }
             while (true) {
                 runCatching { healthPass() }.onFailure { DiagLog.w(TAG, "health check failed: $it") }
-                val gap = if (_airdrop.value) HEALTH_POLL_ON_MS else HEALTH_POLL_OFF_MS
+                // Without root, look again soon: the user is likely granting it in the root manager right now.
+                val gap = when {
+                    _health.value == Health.NoRoot -> HEALTH_POLL_NO_ROOT_MS
+                    _health.value == Health.Starting -> HEALTH_POLL_STARTING_MS
+                    _airdrop.value -> HEALTH_POLL_ON_MS
+                    else -> HEALTH_POLL_OFF_MS
+                }
                 try { healthKick.tryAcquire(gap, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { return@Thread }
                 healthKick.drainPermits()
             }
@@ -292,7 +358,7 @@ object Hub {
 
     private fun healthPass() {
         if (nativeReceiving()) return
-        val root = _rootOk.value.takeIf { it == true } ?: RadioInstaller.hasRoot().also { _rootOk.value = it }
+        val root = _rootOk.value.takeIf { it == true } ?: RadioInstaller.hasRoot().also { setRoot(it) }
         if (!root) { _health.value = Health.NoRoot; return }
         runCatching { AppleIdentity.syncProxy(_airdrop.value) }.onFailure { DiagLog.w(TAG, "identity filter unavailable") }
 
@@ -307,7 +373,10 @@ object Hub {
             // The watchdog rebuilds the stack by itself, and a toggle asks it for a full rebuild. Starting
             // the service on top of that runs two bring-ups at once, which fail each other and turn a few
             // seconds into minutes. Only a stack with no watchdog at all is started from here.
-            val settling = now - lastToggleAt < TOGGLE_SETTLE_MS || now - lastSeenAt < DOWN_GRACE_MS
+            // A toggle starts the stack itself (and stamps startedAt), so only a stack that has neither a daemon
+            // nor a watchdog START_GAP_MS later is started again; waiting out a fixed 90 s after every toggle
+            // made a failed start look like a slow one.
+            val settling = now - lastSeenAt < DOWN_GRACE_MS
             if (settling || RadioInstaller.installing || RadioInstaller.stackAlive()) {
                 _health.value = if (startAttempts > 2) Health.RadioDown else Health.Starting
                 return
@@ -422,11 +491,12 @@ object Hub {
     private const val HEALTH_FIRST_MS = 1_500L
     private const val HEALTH_POLL_ON_MS = 30_000L
     private const val HEALTH_POLL_OFF_MS = 90_000L
-    private const val START_GAP_MS = 30_000L
+    private const val HEALTH_POLL_NO_ROOT_MS = 3_000L
+    private const val HEALTH_POLL_STARTING_MS = 3_000L
+    private const val START_GAP_MS = 15_000L
     private const val START_SETTLE_MS = 6_000L
     private const val PING_WAIT_MS = 2_500L
     private const val SHARE_WAKE_WAIT_MS = 6_000L
-    private const val TOGGLE_SETTLE_MS = 90_000L
     private const val DOWN_GRACE_MS = 10_000L
 
     private class SendWatch(
@@ -529,6 +599,7 @@ object Hub {
                 // A forced restart always takes the slow (heavy) rebuild, about 30 s. A healthy stack comes up
                 // by itself in a few seconds once the share mode is on, so only force one after a failure.
                 if (_status.value.failed) RadioInstaller.requestRestart()
+                startedAt = android.os.SystemClock.elapsedRealtime()
                 RadioInstaller.start(enableAirDrop = true)
             } else RadioInstaller.setAirDropMode(false)
             refreshStatus()
@@ -759,7 +830,59 @@ object Hub {
         updateFastSendMarker()
     }
 
-    fun refreshInbox() = client.send(Cmd.inbox())
+    fun refreshInbox() {
+        client.send(Cmd.inbox())
+        publishInbox()
+        // Forget moved files that are gone (deleted or moved on by the user); one root shell for all.
+        once(movedCheckBusy, "airdrop-moved-check") {
+            val moved = SaveDirs.moved(ctx)
+            if (moved.isEmpty()) return@once
+            val sizes = RadioInstaller.fileSizes(moved.map { "/data/media/0/${it.dir}/${it.name}" })
+            val gone = moved.filterIndexed { i, _ -> sizes.getOrNull(i) == -1L }
+            if (gone.isNotEmpty() && gone.size < moved.size + 1) {
+                SaveDirs.forget(ctx, gone)
+                publishInbox()
+            }
+        }
+    }
+
+    @Volatile private var daemonInbox: List<InboxFile> = emptyList()
+    private val movedCheckBusy = java.util.concurrent.atomic.AtomicBoolean()
+
+    /** Download/Owly as the daemon lists it, plus the files moved to the folders the user chose. */
+    private fun publishInbox() {
+        val moved = SaveDirs.moved(ctx).map { InboxFile(it.name, it.size, it.modified, it.dir) }
+        _inbox.value = (daemonInbox + moved).sortedByDescending { if (it.modified < 10_000_000_000L) it.modified * 1000 else it.modified }
+    }
+
+    /**
+     * Moves what was just received into the folders the user chose (photos and videos to one, the rest to
+     * the other) and has the media library index it there. Returns the paths as they are now.
+     */
+    private fun moveReceived(paths: List<String>): List<String> {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val plan = paths.map { p -> p to SaveDirs.dirFor(ctx, p.substringAfterLast('/')) }
+        val moving = plan.filter { it.second != SaveDirs.STAGING }
+        if (moving.isEmpty()) return paths
+        val result = RadioInstaller.moveReceived(moving)
+        val newPaths = result.filterNotNull()
+        val sizes = RadioInstaller.fileSizes(newPaths.map { it.replaceFirst("/storage/emulated/0/", "/data/media/0/") })
+        val now = System.currentTimeMillis()
+        SaveDirs.record(ctx, newPaths.mapIndexed { i, np ->
+            val rel = SaveDirs.relative(np).orEmpty()
+            SaveDirs.Moved(rel.substringAfterLast('/'), rel.substringBeforeLast('/'), sizes.getOrNull(i)?.coerceAtLeast(0) ?: 0, now)
+        })
+        val oldPaths = moving.filterIndexed { i, _ -> result.getOrNull(i) != null }
+            .map { "/storage/emulated/0/" + (SaveDirs.relative(it.first) ?: it.first) }
+        runCatching {
+            android.media.MediaScannerConnection.scanFile(ctx, (newPaths + oldPaths).toTypedArray(), null, null)
+        }.onFailure { DiagLog.w(TAG, "media scan failed: $it") }
+        val failed = result.count { it == null }
+        DiagLog.i(TAG, "moved ${newPaths.size} received file(s) to the chosen folders in ${android.os.SystemClock.elapsedRealtime() - t0} ms" +
+            if (failed > 0) "; $failed stayed in ${SaveDirs.STAGING}" else "")
+        val byOld = moving.mapIndexedNotNull { i, m -> result.getOrNull(i)?.let { m.first to it } }.toMap()
+        return paths.map { byOld[it] ?: it }
+    }
 
     fun setCoex(on: Boolean) {
         _coexRequestFailed.value = false
@@ -1048,6 +1171,7 @@ object Hub {
             lastSeenAt = android.os.SystemClock.elapsedRealtime()
             markRadioInstalled()
             pushPolicy()
+            checkHealthNow()
             if (_discovering.value) { AppleIdentity.search(); askDiscover(true) }
         } else policyScope.launch {
             // A dropped connection is retried at once; only report the radio gone if that did not work.
@@ -1216,14 +1340,18 @@ object Hub {
                 _incoming.update { l -> l.filterNot { it.id == e.id } }
                 Notifier.cancelAsk(e.id)
                 stats.received(e.id, "${e.paths.size} file(s) " + e.paths.joinToString { Redact.file(it.substringAfterLast('/')) })
-                refreshInbox()
-                autoOpen(e.id) {
-                    if (e.paths.size == 1) Received.openReceived(ctx, e.paths[0], background = true) else Received.openFolder(ctx, background = true)
+                val done = { paths: List<String> ->
+                    refreshInbox()
+                    autoOpen(e.id) {
+                        if (paths.size == 1) Received.openReceived(ctx, paths[0], background = true)
+                        else Received.openFolder(ctx, background = true, dir = SaveDirs.locate(ctx, paths.firstOrNull().orEmpty()).substringBeforeLast('/'))
+                    }
                 }
+                if (SaveDirs.moving(ctx)) Thread({ done(moveReceived(e.paths)) }, "airdrop-move").start() else done(e.paths)
             }
             is Event.ShowFile -> {
-                DiagLog.i(TAG, "the module asked for the file to be shown: ${e.path}")
-                Received.openReceived(ctx, e.path)
+                DiagLog.i(TAG, "the module asked for ${if (e.path.isBlank()) "the folder" else "the file"} to be shown")
+                if (e.path.isBlank()) Received.openFolder(ctx) else Received.openReceived(ctx, e.path)
             }
             is Event.UrlsReceived -> {
                 end(e.id)
@@ -1262,7 +1390,10 @@ object Hub {
                 _status.value = e
                 keepMode(e)
             }
-            is Event.Inbox -> _inbox.value = e.files.sortedByDescending { it.modified }
+            is Event.Inbox -> {
+                daemonInbox = e.files
+                publishInbox()
+            }
             is Event.Wake -> {
                 DiagLog.i(TAG, "the module asked for a receiver to be woken; advertising the AirDrop BLE wake")
                 wakeReceiver("wake", WAKE_ASKED_MS)

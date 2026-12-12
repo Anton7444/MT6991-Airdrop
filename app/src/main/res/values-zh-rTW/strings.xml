@@ -57,7 +57,7 @@
 
     <string name="received_title">已接收</string>
     <string name="received_empty">還沒有收到任何檔案</string>
-    <string name="received_empty_sub">檔案會存到 Download/Owly。</string>
+    <string name="received_empty_sub">檔案會存到 Download/AirDrop，或設定中選擇的資料夾。</string>
     <string name="open_folder">開啟資料夾</string>
     <string name="open">開啟</string>
     <string name="open_link">開啟連結</string>
@@ -82,18 +82,9 @@
     <string name="err_existing_module">已有 Owly KernelSU 模組，請先移除。</string>
     <string name="err_unpack">服務安裝失敗。%1$s</string>
 
-    <string name="coex_title">保持 Wi-Fi 連線</string>
-    <string name="coex_body">AirDrop 運行時保持 Wi-Fi 連線（需驅動支援）。</string>
     <string name="coex_unavailable">目前的無線電驅動無法啟用 Wi-Fi 共存。</string>
     <string name="coex_radio_offline">請啟動無線電服務以變更此設定。</string>
     <string name="coex_request_failed">無線電服務未收到變更。請等服務重新連線後再試。</string>
-        <string name="policy_title">Wi-Fi 與 AirDrop</string>
-    <string name="policy_body">選擇 AirDrop 傳送或接收時，Wi-Fi 要怎麼處理。</string>
-    <string name="policy_during">傳輸期間</string>
-    <string name="policy_keep">保持 Wi-Fi</string>
-    <string name="policy_keep_sub">AirDrop 改用 2.4 GHz 頻段，Wi-Fi 完全不受影響，但速度受限（約 4 MB/s）。如果 Wi-Fi 在 5 GHz 頻道 149，AirDrop 會共用該頻道並全速傳輸。</string>
-    <string name="policy_yield">Wi-Fi 讓路</string>
-    <string name="policy_yield_sub">Wi-Fi 保持快速：AirDrop 平時在 2.4 GHz 待命。傳出檔案時改用 5 GHz 並暫停 Wi-Fi 以全速傳送，結束後兩者恢復。傳送開始約慢 10 秒。接收使用 2.4 GHz（約 4 MB/s）。</string>
     <string name="lang_title">語言</string>
     <string name="lang_body">預設跟隨系統。</string>
     <string name="lang_system">跟隨系統</string>
@@ -103,7 +94,7 @@
     <string name="ch_ask">收到的請求</string>
     <string name="ch_progress">傳輸</string>
     <string name="notif_wants">%1$s 想分享</string>
-    <string name="notif_saved">已存到 Download/Owly</string>
+    <string name="notif_saved">已儲存</string>
     <string name="notif_received">已收到 %1$s</string>
     <string name="notif_tap_to_open">點一下開啟</string>
     <string name="status_title">狀態</string>
@@ -155,8 +146,6 @@
     <string name="update_check">檢查更新</string>
     <string name="update_open">前往下載</string>
     <string name="update_auto">自動檢查</string>
-    <string name="policy_stop">傳輸時關閉 Wi-Fi</string>
-    <string name="policy_stop_sub">AirDrop 用 5 GHz 全速傳輸。傳輸期間關閉 Wi-Fi，結束 3 秒後自動重新開啟。</string>
     <string name="ch_service">AirDrop 服務</string>
     <string name="keepalive_title">AirDrop 已開啟</string>
     <string name="keepalive_text">附近的 Apple 裝置可以找到這部裝置</string>
@@ -203,4 +192,28 @@
     <string name="id_err_not_listening">對方沒有在接收。請喚醒對方螢幕後再傳一次。</string>
     <string name="id_everyone">接收範圍為所有人</string>
     <string name="id_filter_notice">此功能比對聯絡資料，未驗證 Apple 簽章。篩選未運作時，任何人都能發送請求。接受前請確認對方身分。</string>
+
+    <string name="wifi_title">Wi-Fi 與 AirDrop</string>
+    <string name="wifi_body">AirDrop 一律與 Wi-Fi 並行，不會暫停或拖慢 Wi-Fi。Wi-Fi 使用 5 GHz 時，AirDrop 在 2.4 GHz 待命；其他情況使用 5 GHz 頻道 149 全速傳輸。</string>
+    <string name="channel_title">AirDrop 頻道</string>
+    <string name="channel_auto">自動</string>
+    <string name="channel_auto_sub">選擇不影響 Wi-Fi 的頻道：Wi-Fi 關閉、在 2.4 GHz 或本身就在 149 時用 149；Wi-Fi 在其他 5 GHz 頻道時用 6。</string>
+    <string name="channel_6">2.4 GHz (6)</string>
+    <string name="channel_6_sub">固定頻道 6。黑蘋果（Intel 或聯發科網卡）找不到這台裝置時使用：它的 AirDrop 在未連 Wi-Fi 時，或連在頻道 6 的 2.4 GHz 網路時，只在頻道 6 收聽。速度較慢（約 4 MB/s）。</string>
+    <string name="channel_149">5 GHz (149)</string>
+    <string name="channel_149_sub">固定頻道 149，最快。連在頻道 149 的 5 GHz 網路上的 Mac 可以找到這台裝置。Wi-Fi 在其他 5 GHz 頻道時會大幅拖慢 Wi-Fi。</string>
+    <string name="name_title">AirDrop 名稱</string>
+    <string name="name_body">其他人看到的名稱：「%1$s」。</string>
+    <string name="name_field">對方看到的名稱</string>
+    <string name="name_save">儲存</string>
+    <string name="name_reset">使用裝置名稱</string>
+    <string name="save_folder_title">接收檔案儲存位置</string>
+    <string name="save_folder_body">照片和影片可以存到與其他檔案不同的資料夾。</string>
+    <string name="save_folder_media">照片和影片</string>
+    <string name="save_folder_other">其他檔案</string>
+    <string name="save_folder_change">更改</string>
+    <string name="save_folder_reset">恢復為 Download/AirDrop</string>
+    <string name="save_folder_internal_only">請選擇內部儲存空間中的資料夾。</string>
+    <string name="auto_open_title">自動開啟接收的檔案</string>
+    <string name="auto_open_sub">檔案一收到就打開。</string>
 </resources>

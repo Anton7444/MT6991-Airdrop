@@ -388,8 +388,7 @@ object AppleIdentity {
 
     // ---- processes
 
-    private fun deviceName(): String =
-        Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() } ?: Build.MODEL
+    private fun deviceName(): String = Hub.shownName()
 
     internal fun quote(s: String) = "'" + s.replace("'", "'\\''") + "'"
 

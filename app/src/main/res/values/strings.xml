@@ -57,7 +57,7 @@
 
     <string name="received_title">Received</string>
     <string name="received_empty">Nothing received yet</string>
-    <string name="received_empty_sub">Files are saved in Download/Owly.</string>
+    <string name="received_empty_sub">Files are saved in Download/AirDrop, or the folders chosen in Settings.</string>
     <string name="open_folder">Open folder</string>
     <string name="open">Open</string>
     <string name="open_link">Open link</string>
@@ -82,18 +82,9 @@
     <string name="err_existing_module">An Owly KernelSU module already exists. Remove it first.</string>
     <string name="err_unpack">Service installation failed. %1$s</string>
 
-    <string name="coex_title">Keep Wi-Fi connected</string>
-    <string name="coex_body">Stay on Wi-Fi while AirDrop is on, if supported.</string>
     <string name="coex_unavailable">Wi-Fi coexistence is unavailable with the current radio stack.</string>
     <string name="coex_radio_offline">Start the radio to change this setting.</string>
     <string name="coex_request_failed">The radio did not receive the change. Try again after it reconnects.</string>
-        <string name="policy_title">Wi-Fi &amp; AirDrop</string>
-    <string name="policy_body">Choose what happens to your Wi-Fi when AirDrop sends or receives.</string>
-    <string name="policy_during">While transferring</string>
-    <string name="policy_keep">Keep Wi-Fi</string>
-    <string name="policy_keep_sub">AirDrop moves to the 2.4 GHz band so Wi-Fi is never interrupted. Speed is limited (about 4 MB/s). If your Wi-Fi is on 5 GHz channel 149, AirDrop shares that channel at full speed instead.</string>
-    <string name="policy_yield">Wi-Fi yields</string>
-    <string name="policy_yield_sub">Wi-Fi stays fast: AirDrop waits on 2.4 GHz. When you send, AirDrop moves to 5 GHz and Wi-Fi pauses so the send runs at full speed, then both come back. Sends take about 10 s longer to start. Receiving uses 2.4 GHz (about 4 MB/s).</string>
     <string name="lang_title">Language</string>
     <string name="lang_body">Follows the system by default.</string>
     <string name="lang_system">System default</string>
@@ -103,7 +94,7 @@
     <string name="ch_ask">Incoming requests</string>
     <string name="ch_progress">Transfers</string>
     <string name="notif_wants">%1$s wants to share</string>
-    <string name="notif_saved">Saved to Download/Owly</string>
+    <string name="notif_saved">Saved</string>
     <string name="notif_received">Received %1$s</string>
     <string name="notif_tap_to_open">Tap to open</string>
     <string name="status_title">Status</string>
@@ -155,8 +146,6 @@
     <string name="update_check">Check for updates</string>
     <string name="update_open">Download</string>
     <string name="update_auto">Check automatically</string>
-    <string name="policy_stop">Wi-Fi off during transfer</string>
-    <string name="policy_stop_sub">AirDrop runs at full speed on 5 GHz. Wi-Fi is turned off while a transfer runs and back on 3 seconds after it ends.</string>
     <string name="ch_service">AirDrop service</string>
     <string name="keepalive_title">AirDrop is on</string>
     <string name="keepalive_text">Nearby Apple devices can find this device</string>
@@ -203,4 +192,28 @@
     <string name="id_err_not_listening">The device is not listening. Wake its screen, keep AirDrop reachable and send again.</string>
     <string name="id_everyone">Receiving from everyone</string>
     <string name="id_filter_notice">This filter matches shared contact details without verifying Apple signatures. When inactive, anyone can send a request. Confirm the sender before accepting.</string>
+
+    <string name="wifi_title">Wi-Fi &amp; AirDrop</string>
+    <string name="wifi_body">AirDrop always runs beside Wi-Fi and never pauses or slows it. When Wi-Fi uses 5 GHz, AirDrop waits on 2.4 GHz; otherwise it uses 5 GHz channel 149 at full speed.</string>
+    <string name="channel_title">AirDrop channel</string>
+    <string name="channel_auto">Auto</string>
+    <string name="channel_auto_sub">Picks the channel that leaves Wi-Fi alone: 149 when Wi-Fi is off, on 2.4 GHz or on 149 itself; 6 when Wi-Fi is on another 5 GHz channel.</string>
+    <string name="channel_6">2.4 GHz (6)</string>
+    <string name="channel_6_sub">Always channel 6. Use this for a Hackintosh (Intel or MediaTek Wi-Fi card) that cannot find this device: its AirDrop listens on channel 6 when it is not on Wi-Fi, or on a 2.4 GHz network on channel 6. Slower (about 4 MB/s).</string>
+    <string name="channel_149">5 GHz (149)</string>
+    <string name="channel_149_sub">Always channel 149, fastest. A Mac on a 5 GHz network on channel 149 finds this device. Beside Wi-Fi on another 5 GHz channel this slows Wi-Fi a lot.</string>
+    <string name="name_title">AirDrop name</string>
+    <string name="name_body">Others see this device as “%1$s”.</string>
+    <string name="name_field">Name shown to others</string>
+    <string name="name_save">Save</string>
+    <string name="name_reset">Use device name</string>
+    <string name="save_folder_title">Where received files go</string>
+    <string name="save_folder_body">Photos and videos can go to a different folder from other files.</string>
+    <string name="save_folder_media">Photos and videos</string>
+    <string name="save_folder_other">Other files</string>
+    <string name="save_folder_change">Change</string>
+    <string name="save_folder_reset">Back to Download/AirDrop</string>
+    <string name="save_folder_internal_only">Choose a folder in internal storage.</string>
+    <string name="auto_open_title">Open received files</string>
+    <string name="auto_open_sub">Show a file as soon as it arrives.</string>
 </resources>

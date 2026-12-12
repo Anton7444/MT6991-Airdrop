@@ -42,26 +42,34 @@ PROFILE_6=$MODDIR/profiles/6/owly
 
 # Channel 149 (5 GHz) is fast but, beside Wi-Fi on another 5 GHz channel, makes
 # the chip switch channels and slows Wi-Fi to a crawl. Channel 6 (2.4 GHz) leaves
-# such Wi-Fi alone. With coexistence on, idle AirDrop therefore waits on 6; the
-# "Wi-Fi yields" policy turns coexistence off for each send, which moves it to
-# 149 until the send is over. policy-5ghz ("turn Wi-Fi off during transfers")
-# keeps it on 149 throughout, because Wi-Fi is off whenever it is in use.
+# such Wi-Fi alone: the chip runs 2.4 and 5 GHz at once. AirDrop therefore never
+# takes Wi-Fi's band away from it:
+#   Wi-Fi on 149        -> 149 (one channel, nothing to switch)
+#   Wi-Fi on other 5GHz -> 6
+#   Wi-Fi on 2.4 GHz    -> 149 (other band, full speed)
+#   Wi-Fi off           -> 149
+# channel-pin (written by the app) overrides this with 6 or 149, for Macs whose
+# AWDL can only listen on one channel (Hackintosh Wi-Fi cards).
+wifi_freq() { iw dev wlan0 link 2>/dev/null | awk '/^[[:space:]]*freq:/ { print int($2); exit }'; }
 preferred_channel() {
-    # Wi-Fi already on 149 (5745 MHz): AirDrop shares its channel and the chip
-    # never has to switch. Any other pairing time-shares one radio between two
-    # channels, which on this chip leaves Wi-Fi with almost nothing.
-    if [ "$(iw dev wlan0 link 2>/dev/null | awk '/^[[:space:]]*freq:/ { print int($2); exit }')" = 5745 ]; then
-        echo 149
-        return
-    fi
-    if [ ! -f "$S/coex-on" ] || [ ! -x "$PROFILE_6" ] || [ -f "$S/policy-5ghz" ]; then
-        echo 149
-        return
-    fi
-    frequency=$(iw dev wlan0 link 2>/dev/null | awk '/^[[:space:]]*freq:/ { print int($2); exit }')
+    case "$(cat "$S/channel-pin" 2>/dev/null)" in
+        6) [ -x "$PROFILE_6" ] && { echo 6; return; } ;;
+        149) echo 149; return ;;
+    esac
+    [ -x "$PROFILE_6" ] || { echo 149; return; }
+    frequency=$(wifi_freq)
     case "$frequency" in
-        5[0-8][0-9][0-9]) echo 6 ;;
-        "") echo "${CH:-149}" ;;
+        5745) echo 149 ;;
+        5[0-9][0-9][0-9]) echo 6 ;;
+        2[0-9][0-9][0-9]) echo 149 ;;
+        "")
+            if [ "$(settings get global wifi_on 2>/dev/null)" = 1 ]; then
+                # Between networks or scanning: stay put rather than restart twice.
+                echo "${CH:-149}"
+            else
+                echo 149
+            fi
+            ;;
         *) echo 149 ;;
     esac
 }
@@ -253,17 +261,31 @@ nudge_session() {
 
 session_is_stale() { return 1; }
 
+# Polled every half second where sleep takes fractions: the session usually comes
+# up within a second or two of the daemon starting, and the old 2 s steps added
+# up to that much again to every start.
 wait_session() {
     i=0
-    while [ "$i" -lt "$1" ]; do
-        sleep 2; i=$((i + 2))
+    while [ "$i" -lt "$(($1 * 2))" ]; do
+        if [ -n "$SLEEP_FRAC" ]; then sleep 0.5; i=$((i + 1)); else sleep 2; i=$((i + 4)); fi
         [ "$(session_count)" -gt "$2" ] && [ -e /sys/class/net/awdl0 ] && return 0
     done
     return 1
 }
 
+# The daemon reads its AirDrop name from global owly_d_name (see
+# package-mt6991.py). The app keeps it set to the custom name or the device name;
+# fill it in here when the app has never run.
+NAME_KEY=owly_d_name
+sync_name() {
+    case "$(settings get global "$NAME_KEY" 2>/dev/null)" in
+        ''|null) settings put global "$NAME_KEY" "$(settings get global device_name 2>/dev/null)" 2>/dev/null ;;
+    esac
+}
+
 start_owly() {
     cd "$MODDIR" 2>/dev/null || return 1
+    sync_name
     rmmod owly_coex 2>/dev/null
     daemon=$MODDIR/owly
     [ "$CH" = 6 ] && daemon=$PROFILE_6

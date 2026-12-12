@@ -1,0 +1,43 @@
+package com.airdrop.android.daemon
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SaveDirsTest {
+    @Test fun defaultIsDownloadAirDrop() {
+        assertEquals("Download/AirDrop", SaveDirs.DEFAULT)
+        assertEquals("Download/Owly", SaveDirs.STAGING)
+    }
+
+    @Test fun classifiesMedia() {
+        assertTrue(SaveDirs.isMedia("IMG_0001.HEIC"))
+        assertTrue(SaveDirs.isMedia("clip.mov"))
+        assertFalse(SaveDirs.isMedia("report.pdf"))
+        assertFalse(SaveDirs.isMedia("noext"))
+    }
+
+    @Test fun cleansFolders() {
+        assertEquals("DCIM/AirDrop", SaveDirs.clean("/DCIM/AirDrop/"))
+        assertEquals("Download/My Files", SaveDirs.clean("Download/My Files"))
+        assertNull(SaveDirs.clean("../etc"))
+        assertNull(SaveDirs.clean("DCIM//x"))
+        assertNull(SaveDirs.clean("it's"))
+        assertNull(SaveDirs.clean(""))
+    }
+
+    @Test fun readsTreeIds() {
+        assertEquals("DCIM/AirDrop", SaveDirs.fromTreeId("primary:DCIM/AirDrop"))
+        assertNull(SaveDirs.fromTreeId("1234-ABCD:DCIM"))
+        assertNull(SaveDirs.fromTreeId("primary:"))
+    }
+
+    @Test fun relativePaths() {
+        assertEquals("Download/Owly/a.jpg", SaveDirs.relative("/data/media/0/Download/Owly/a.jpg"))
+        assertEquals("DCIM/AirDrop/a.jpg", SaveDirs.relative("/storage/emulated/0/DCIM/AirDrop/a.jpg"))
+        assertEquals("Download/a", SaveDirs.relative("/sdcard/Download/a"))
+        assertNull(SaveDirs.relative("/data/local/tmp/x"))
+    }
+}

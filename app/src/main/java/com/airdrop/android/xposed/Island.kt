@@ -73,7 +73,7 @@ object Island {
         }
     }
 
-    @Volatile private var yieldSends = true
+    @Volatile private var yieldSends = false
     @Volatile private var coexWantedNow = false
     @Volatile private var yielded = false
     @Volatile private var restoreAt = 0L
@@ -157,7 +157,7 @@ object Island {
     fun install(m: Module, application: Application, loader: ClassLoader) {
         module = m; app = application
         WireProgress.init(application)
-        yieldSends = runCatching { app.getSharedPreferences("airdrop_bridge", Context.MODE_PRIVATE).getBoolean("yield", true) }.getOrDefault(true)
+        yieldSends = runCatching { app.getSharedPreferences("airdrop_bridge", Context.MODE_PRIVATE).getBoolean("yield", false) }.getOrDefault(false)
         stamp()
         val bridge = openBridge(loader)
         try {
@@ -487,7 +487,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix14-presence"
+    private const val BUILD = "fix15-wifi"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -881,16 +881,17 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "offered the card's Open button ($pushed push(es))", null)
     }
 
-    private const val RECEIVED_DIR = "primary:Download/Owly"
+    private const val RECEIVED_DIR = "primary:Download/AirDrop"
     private const val STORAGE = "com.android.externalstorage.documents"
 
+    /**
+     * The app knows where received files were moved to (Download/AirDrop or the folders the user chose), so
+     * it is asked to show them; the module opens Download/AirDrop itself only if the app cannot be reached.
+     */
     private fun relayShow(name: String?, folder: Boolean) {
-        val path = if (folder || name.isNullOrBlank()) null else "Download/Owly/$name"
-        if (path != null) {
-            module.log(android.util.Log.INFO, Module.TAG, "asking the app to show $name", null)
-            relay(org.json.JSONObject().put("ev", "show").put("path", path).toString())
-            return
-        }
+        val path = if (folder || name.isNullOrBlank()) "" else "Download/Owly/$name"
+        module.log(android.util.Log.INFO, Module.TAG, if (path.isEmpty()) "asking the app to show the folder" else "asking the app to show $name", null)
+        if (runCatching { relay(org.json.JSONObject().put("ev", "show").put("path", path).toString()) }.isSuccess) return
         val dir = android.provider.DocumentsContract.buildDocumentUri(STORAGE, RECEIVED_DIR)
         if (!showFolder(dir)) {
             module.log(android.util.Log.ERROR, Module.TAG, "cannot show the received folder either", null)
@@ -911,7 +912,7 @@ object Island {
         )
         true
     }.getOrElse {
-        module.log(android.util.Log.WARN, Module.TAG, "cannot open Download/Owly either", it)
+        module.log(android.util.Log.WARN, Module.TAG, "cannot open Download/AirDrop either", it)
         false
     }
 

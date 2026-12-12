@@ -339,16 +339,67 @@ object RadioInstaller {
         return out.contains("Starting:")
     }
 
-    fun showFolderAsRoot(): Boolean {
+    fun showFolderAsRoot(dir: String = SaveDirs.DEFAULT): Boolean {
+        val doc = android.net.Uri.encode("primary:$dir")
         val out = su(
             "am start -n com.android.documentsui/com.android.documentsui.files.FilesActivity " +
                 "-a android.intent.action.VIEW -t vnd.android.document/directory " +
-                "-d 'content://com.android.externalstorage.documents/document/primary%3ADownload%2FOwly'",
+                "-d 'content://com.android.externalstorage.documents/document/${doc.replace("'", "")}'",
             20,
         )
         DiagLog.i(TAG, "showing the folder as root -> ${out.trim().lines().firstOrNull().orEmpty()}")
         return out.contains("Starting:")
     }
+
+    /**
+     * Moves received files out of Download/Owly, each into the folder paired with it (relative to internal
+     * storage), in one root shell. A folder that does not exist is created with the owner, group and mode
+     * of Download, as the storage service expects; a name already taken gets " (2)", " (3)"... Returns the
+     * new path (under /storage/emulated/0) for each file moved, null where a file stayed.
+     */
+    fun moveReceived(moves: List<Pair<String, String>>): List<String?> {
+        if (moves.isEmpty()) return emptyList()
+        fun q(v: String) = "'" + v.replace("'", "'\\''") + "'"
+        val src = "/data/media/0/" + SaveDirs.STAGING + "/"
+        val lines = mutableListOf(
+            "R=/data/media/0; REF=\$R/Download",
+            "own=\$(stat -c %u:%g \$REF); mode=\$(stat -c %a \$REF)",
+            "mkd() { [ -d \"\$1\" ] && return 0; mkd \"\${1%/*}\" || return 1; mkdir \"\$1\" && chown \$own \"\$1\" && chmod \$mode \"\$1\"; restorecon \"\$1\" 2>/dev/null; return 0; }",
+            "mv1() {",
+            "  f=\$1; d=\$R/\$2; [ -f \"\$f\" ] || { echo 'MV -'; return; }",
+            "  mkd \"\$d\" || { echo 'MV -'; return; }",
+            "  n=\${f##*/}; base=\${n%.*}; ext=\${n##*.}; [ \"\$base\" = \"\$n\" ] && ext='' || ext=.\$ext",
+            "  t=\$d/\$n; i=2; while [ -e \"\$t\" ]; do t=\"\$d/\$base (\$i)\$ext\"; i=\$((i + 1)); done",
+            "  mv \"\$f\" \"\$t\" && echo \"MV \$t\" || echo 'MV -'",
+            "}",
+        )
+        for ((path, dir) in moves) {
+            val rel = SaveDirs.relative(path)
+            val name = rel?.substringAfterLast('/')
+            val ok = rel != null && name != null && rel == SaveDirs.STAGING + "/" + name && SaveDirs.clean(dir) == dir &&
+                name.isNotEmpty() && name != "." && name != ".."
+            lines += if (ok) "mv1 ${q(src + name)} ${q(dir)}" else "echo 'MV -'"
+        }
+        val out = su(lines.joinToString("\n"), 30).lines().map { it.trim() }.filter { it.startsWith("MV ") }
+        return moves.indices.map { i ->
+            out.getOrNull(i)?.removePrefix("MV ")?.takeIf { it.startsWith("/data/media/0/") }
+                ?.replaceFirst("/data/media/0/", "/storage/emulated/0/")
+        }
+    }
+
+    /**
+     * Sets the name AirDrop shows to others. The daemon reads it from global owly_d_name (the radio package
+     * points it there), so the device's own name, used by Bluetooth and the hotspot, stays as it is.
+     */
+    fun setAirDropName(name: String): Boolean {
+        val n = name.replace(Regex("[\\u0000-\\u001f'\"\\\\]"), "").trim().take(63)
+        if (n.isEmpty()) return false
+        val out = su("settings put global owly_d_name '$n' && settings get global owly_d_name", 15)
+        return out.lines().any { it.trim() == n }
+    }
+
+    /** Stops the daemon; its watchdog starts it again, which rereads its name. */
+    fun restartDaemon() = suDetached("pkill -x owly")
 
     fun fileSize(path: String): Long =
         su("stat -c %s '${path.replace("'", "'\\''")}'", 10).trim().toLongOrNull() ?: -1L
@@ -397,6 +448,15 @@ object RadioInstaller {
         suDetached(
             "[ -d /data/adb/owly ] || exit 0; rm -f /data/adb/owly/policy-yield; " +
                 if (stay5Ghz) "[ -f $marker ] || touch $marker" else "rm -f $marker",
+        )
+    }
+
+    /** Pins the AirDrop channel to 6 or 149 for the watchdog, or (null) leaves the choice to it. */
+    fun syncChannelPin(pin: String?) {
+        val f = "/data/adb/owly/channel-pin"
+        suDetached(
+            "[ -d /data/adb/owly ] || exit 0; " +
+                if (pin == "6" || pin == "149") "[ \"\$(cat $f 2>/dev/null)\" = $pin ] || echo $pin > $f" else "rm -f $f",
         )
     }
 

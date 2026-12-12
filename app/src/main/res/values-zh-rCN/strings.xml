@@ -57,7 +57,7 @@
 
     <string name="received_title">已接收</string>
     <string name="received_empty">还没有收到任何文件</string>
-    <string name="received_empty_sub">文件会保存到 Download/Owly。</string>
+    <string name="received_empty_sub">文件会保存到 Download/AirDrop，或设置中选择的文件夹。</string>
     <string name="open_folder">打开文件夹</string>
     <string name="open">打开</string>
     <string name="open_link">打开链接</string>
@@ -82,18 +82,9 @@
     <string name="err_existing_module">已有 Owly KernelSU 模块，请先移除。</string>
     <string name="err_unpack">服务安装失败。%1$s</string>
 
-    <string name="coex_title">保持 Wi-Fi 连接</string>
-    <string name="coex_body">AirDrop 运行时保持 Wi-Fi 连接（需驱动支持）。</string>
     <string name="coex_unavailable">当前无线电驱动无法启用 Wi-Fi 共存。</string>
     <string name="coex_radio_offline">请启动无线电服务以更改此设置。</string>
     <string name="coex_request_failed">无线电服务未收到更改。请等待服务重新连接后再试。</string>
-        <string name="policy_title">Wi-Fi 与 AirDrop</string>
-    <string name="policy_body">选择 AirDrop 发送或接收时，Wi-Fi 如何处理。</string>
-    <string name="policy_during">传输期间</string>
-    <string name="policy_keep">保持 Wi-Fi</string>
-    <string name="policy_keep_sub">AirDrop 改用 2.4 GHz 频段，Wi-Fi 完全不受影响，但速度受限（约 4 MB/s）。如果 Wi-Fi 在 5 GHz 信道 149，AirDrop 会共用该信道并全速传输。</string>
-    <string name="policy_yield">Wi-Fi 让路</string>
-    <string name="policy_yield_sub">Wi-Fi 保持快速：AirDrop 平时在 2.4 GHz 待命。传出文件时改用 5 GHz 并暂停 Wi-Fi 以全速传送，结束后两者恢复。传送开始约慢 10 秒。接收使用 2.4 GHz（约 4 MB/s）。</string>
     <string name="lang_title">语言</string>
     <string name="lang_body">默认跟随系统。</string>
     <string name="lang_system">跟随系统</string>
@@ -103,7 +94,7 @@
     <string name="ch_ask">收到的请求</string>
     <string name="ch_progress">传输</string>
     <string name="notif_wants">%1$s 想分享</string>
-    <string name="notif_saved">已保存到 Download/Owly</string>
+    <string name="notif_saved">已保存</string>
     <string name="notif_received">已收到 %1$s</string>
     <string name="notif_tap_to_open">点一下打开</string>
     <string name="status_title">状态</string>
@@ -155,8 +146,6 @@
     <string name="update_check">检查更新</string>
     <string name="update_open">前往下载</string>
     <string name="update_auto">自动检查</string>
-    <string name="policy_stop">传输时关闭 Wi-Fi</string>
-    <string name="policy_stop_sub">AirDrop 用 5 GHz 全速传输。传输期间关闭 Wi-Fi，结束 3 秒后自动重新开启。</string>
     <string name="ch_service">AirDrop 服务</string>
     <string name="keepalive_title">AirDrop 已开启</string>
     <string name="keepalive_text">附近的 Apple 设备可以找到这台设备</string>
@@ -203,4 +192,28 @@
     <string name="id_err_not_listening">对方没有在接收。请唤醒对方屏幕后再发一次。</string>
     <string name="id_everyone">接收范围为所有人</string>
     <string name="id_filter_notice">此功能比对联系信息，未验证 Apple 签名。过滤未运行时，任何人都能发送请求。接受前请确认对方身份。</string>
+
+    <string name="wifi_title">Wi-Fi 与 AirDrop</string>
+    <string name="wifi_body">AirDrop 始终与 Wi-Fi 并行，不会暂停或拖慢 Wi-Fi。Wi-Fi 使用 5 GHz 时，AirDrop 在 2.4 GHz 待命；其他情况使用 5 GHz 信道 149 全速传输。</string>
+    <string name="channel_title">AirDrop 信道</string>
+    <string name="channel_auto">自动</string>
+    <string name="channel_auto_sub">选择不影响 Wi-Fi 的信道：Wi-Fi 关闭、在 2.4 GHz 或本身就在 149 时用 149；Wi-Fi 在其他 5 GHz 信道时用 6。</string>
+    <string name="channel_6">2.4 GHz (6)</string>
+    <string name="channel_6_sub">固定信道 6。黑苹果（Intel 或联发科网卡）找不到这台设备时使用：它的 AirDrop 在未连 Wi-Fi 时，或连在信道 6 的 2.4 GHz 网络时，只在信道 6 监听。速度较慢（约 4 MB/s）。</string>
+    <string name="channel_149">5 GHz (149)</string>
+    <string name="channel_149_sub">固定信道 149，最快。连在信道 149 的 5 GHz 网络上的 Mac 可以找到这台设备。Wi-Fi 在其他 5 GHz 信道时会大幅拖慢 Wi-Fi。</string>
+    <string name="name_title">AirDrop 名称</string>
+    <string name="name_body">其他人看到的名称：“%1$s”。</string>
+    <string name="name_field">对端看到的名字</string>
+    <string name="name_save">保存</string>
+    <string name="name_reset">使用设备名称</string>
+    <string name="save_folder_title">接收文件保存位置</string>
+    <string name="save_folder_body">照片和视频可以保存到与其他文件不同的文件夹。</string>
+    <string name="save_folder_media">照片和视频</string>
+    <string name="save_folder_other">其他文件</string>
+    <string name="save_folder_change">更改</string>
+    <string name="save_folder_reset">恢复为 Download/AirDrop</string>
+    <string name="save_folder_internal_only">请选择内部存储中的文件夹。</string>
+    <string name="auto_open_title">自动打开接收的文件</string>
+    <string name="auto_open_sub">文件一收到就打开。</string>
 </resources>

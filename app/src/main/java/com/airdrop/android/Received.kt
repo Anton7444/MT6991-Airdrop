@@ -8,53 +8,60 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.widget.Toast
 import com.airdrop.android.daemon.RadioInstaller
+import com.airdrop.android.daemon.SaveDirs
 
 object Received {
-    const val FOLDER = "Download/Owly"
+    const val FOLDER = SaveDirs.STAGING
 
     private const val TAG = "AirDrop"
 
     private const val AUTHORITY = "com.android.externalstorage.documents"
-    private const val DOC = "primary:$FOLDER"
     private const val DOCUMENTS_UI = "com.android.documentsui"
     private const val FILES_ACTIVITY = "com.android.documentsui.files.FilesActivity"
 
-    private fun folderUri(): Uri = DocumentsContract.buildDocumentUri(AUTHORITY, DOC)
+    private fun docUri(rel: String): Uri = DocumentsContract.buildDocumentUri(AUTHORITY, "primary:$rel")
 
-    private fun fileUri(name: String): Uri = DocumentsContract.buildDocumentUri(AUTHORITY, "$DOC/$name")
+    /** The folder received files are shown in: the one both kinds go to, else the one for other files. */
+    private fun mainFolder(ctx: Context): String =
+        SaveDirs.mediaDir(ctx).takeIf { it == SaveDirs.otherDir(ctx) } ?: SaveDirs.otherDir(ctx)
 
-    fun folderIntent(ctx: Context): Intent = Intent(Intent.ACTION_VIEW)
+    fun folderIntent(ctx: Context, dir: String = mainFolder(ctx)): Intent = Intent(Intent.ACTION_VIEW)
         .setComponent(ComponentName(DOCUMENTS_UI, FILES_ACTIVITY))
-        .setDataAndType(folderUri(), DocumentsContract.Document.MIME_TYPE_DIR)
-        .putExtra(DocumentsContract.EXTRA_INITIAL_URI, folderUri())
+        .setDataAndType(docUri(dir), DocumentsContract.Document.MIME_TYPE_DIR)
+        .putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri(dir))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    fun openFolder(ctx: Context, background: Boolean = false) {
-        if (background && RadioInstaller.showFolderAsRoot()) return
-        if (launch(ctx, folderIntent(ctx))) return
+    fun openFolder(ctx: Context, background: Boolean = false, dir: String = mainFolder(ctx)) {
+        if (background && RadioInstaller.showFolderAsRoot(dir)) return
+        if (launch(ctx, folderIntent(ctx, dir))) return
         val implicit = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(folderUri(), DocumentsContract.Document.MIME_TYPE_DIR)
+            .setDataAndType(docUri(dir), DocumentsContract.Document.MIME_TYPE_DIR)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (launch(ctx, implicit)) return
         Toast.makeText(ctx, ctx.getString(R.string.notif_saved), Toast.LENGTH_LONG).show()
     }
 
-    fun openFile(ctx: Context, rawName: String) {
-        val name = rawName.substringAfterLast('/').substringAfterLast('\\').takeIf { it.isNotBlank() && it != ".." && it != "." } ?: return
-        val i = viewIntent(name)
-        if (!launch(ctx, i) && !RadioInstaller.viewAsRoot(i.data.toString(), i.type.orEmpty())) openFolder(ctx)
+    /** Opens a received file given by name (looked up where it was moved to) or by path. */
+    fun openFile(ctx: Context, nameOrPath: String, exact: Boolean = false) {
+        val raw = nameOrPath.substringAfterLast('\\')
+        if (raw.substringAfterLast('/').let { it.isBlank() || it == ".." || it == "." }) return
+        val rel = SaveDirs.locate(ctx, raw, exact)
+        val i = viewIntent(rel)
+        if (!launch(ctx, i) && !RadioInstaller.viewAsRoot(i.data.toString(), i.type.orEmpty())) openFolder(ctx, dir = rel.substringBeforeLast('/'))
     }
 
     fun openReceived(ctx: Context, path: String, background: Boolean = false) {
-        val name = path.substringAfterLast('/')
+        val rel = SaveDirs.locate(ctx, path)
+        val name = rel.substringAfterLast('/')
+        val dir = rel.substringBeforeLast('/')
         if (!hasViewer(name)) {
             DiagLog.i(TAG, "open $name: no viewer for it, showing its folder")
-            openFolder(ctx, background)
+            openFolder(ctx, background, dir)
             return
         }
         val mime = mimeOf(name)
         if (mime.startsWith("image/")) {
-            val shown = runCatching { registerImage(ctx, name, mime) }
+            val shown = runCatching { registerImage(ctx, rel, mime) }
                 .onFailure { DiagLog.w(TAG, "could not add $name to the media library: $it") }.getOrNull()
             if (shown != null) {
                 DiagLog.i(TAG, "open $name via the media library: $shown")
@@ -64,7 +71,7 @@ object Received {
                 if (launch(ctx, vi)) return
             }
         }
-        val i = viewIntent(name)
+        val i = viewIntent(rel)
         val seen = runCatching { ctx.packageManager.resolveActivity(i, 0)?.activityInfo?.name }.getOrNull()
         DiagLog.i(TAG, "open $name: uri=${i.data} type=${i.type} resolves to $seen background=$background")
         if (background) {
@@ -74,11 +81,23 @@ object Received {
             if (launch(ctx, i)) return
             if (RadioInstaller.viewAsRoot(i.data.toString(), i.type.orEmpty())) return
         }
-        openFolder(ctx, background)
+        openFolder(ctx, background, dir)
     }
 
-    private fun registerImage(ctx: Context, name: String, mime: String): Uri? {
-        val src = "/storage/emulated/0/$FOLDER/$name"
+    /** The media-library entry of a file the scanner already knows, as for files moved into DCIM. */
+    private fun scanned(ctx: Context, rel: String): Uri? = runCatching {
+        val coll = android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        ctx.contentResolver.query(
+            coll, arrayOf(android.provider.MediaStore.MediaColumns._ID),
+            "relative_path=? AND _display_name=? AND is_pending=0",
+            arrayOf(rel.substringBeforeLast('/') + "/", rel.substringAfterLast('/')), null,
+        )?.use { c -> if (c.moveToFirst()) android.content.ContentUris.withAppendedId(coll, c.getLong(0)) else null }
+    }.getOrNull()
+
+    private fun registerImage(ctx: Context, rel: String, mime: String): Uri? {
+        if (!rel.startsWith("$FOLDER/")) scanned(ctx, rel)?.let { return it }
+        val name = rel.substringAfterLast('/')
+        val src = "/storage/emulated/0/$rel"
         val res = ctx.contentResolver
         val coll = android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val size = RadioInstaller.fileSize(src)
@@ -126,8 +145,8 @@ object Received {
         return uri
     }
 
-    private fun viewIntent(name: String) = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(fileUri(name), mimeOf(name))
+    private fun viewIntent(rel: String) = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(docUri(rel), mimeOf(rel.substringAfterLast('/')))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 

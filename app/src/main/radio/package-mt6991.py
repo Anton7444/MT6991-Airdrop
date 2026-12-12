@@ -50,6 +50,35 @@ def unstored(daemon: bytes) -> bytes:
     original[offset : offset + 4] = bytes.fromhex("f4 03 01 2a")
     return bytes(original)
 
+# The daemon names itself with `cmd settings get global device_name`. Reading a
+# key of its own instead lets the app give AirDrop a name without renaming the
+# whole device (Bluetooth, hotspot). The watchdog fills the key in from
+# device_name whenever the app has not set one.
+NAME_SITES = (0x65F86F, 0x6609ED, 0x661AF5)
+NAME_KEY_OLD = b"getglobaldevice_namesystem"
+NAME_KEY_NEW = b"getglobalowly_d_namesystem"
+
+def own_name_key(daemon: bytes) -> bytes:
+    patched = bytearray(daemon)
+    for offset in NAME_SITES:
+        start = offset - len(b"getglobal")
+        site = daemon[start : start + len(NAME_KEY_OLD)]
+        if site == NAME_KEY_NEW:
+            continue
+        if site != NAME_KEY_OLD:
+            raise ValueError(f"Unexpected device-name key at {offset:#x}")
+        patched[start : start + len(NAME_KEY_NEW)] = NAME_KEY_NEW
+    return bytes(patched)
+
+def system_name_key(daemon: bytes) -> bytes:
+    """The daemon as built, before own_name_key."""
+    original = bytearray(daemon)
+    for offset in NAME_SITES:
+        start = offset - len(b"getglobal")
+        if daemon[start : start + len(NAME_KEY_NEW)] == NAME_KEY_NEW:
+            original[start : start + len(NAME_KEY_OLD)] = NAME_KEY_OLD
+    return bytes(original)
+
 def channel_six_daemon(daemon: bytes) -> bytes:
 
     sites = (
@@ -69,8 +98,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.11-mt6991",
-        "versionCode=110",
+        "version=1.0.12-mt6991",
+        "versionCode=111",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -126,7 +155,7 @@ def main() -> None:
     staged = asset.with_suffix(".zip.new")
     try:
         with ZipFile(asset) as old, ZipFile(staged, "w") as new:
-            daemon = stored_archives(restore_wifi_policy(unstored(old.read("owly"))))
+            daemon = own_name_key(stored_archives(restore_wifi_policy(unstored(system_name_key(old.read("owly"))))))
             for entry in old.infolist():
                 if entry.filename.startswith("profiles/6/"):
                     continue

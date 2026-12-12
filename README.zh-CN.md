@@ -16,7 +16,8 @@
 
 - 位于 `/data/adb/o13` 的 Root 服务会加载 `wonder` 和 `mtk_wonder_dev` 内核模块、建立 AWDL 接口并运行 `owly` 守护进程。看门狗负责让它保持正常，另一个脚本会在传输时调整发送速率。
 - 应用同时也是 LSPosed 模块，作用范围是系统分享应用（`com.coloros.oshare`）。它会在分享面板加入 AirDrop 选项、显示收发的实时活动卡片，并回报真实进度。
-- Wi-Fi 协调可以自定义：保持 Wi-Fi 连接并让 AirDrop 使用另一个信道，或在传输期间让 AirDrop 优先。
+- AirDrop 始终与 Wi-Fi 并行，不会暂停或拖慢 Wi-Fi：Wi-Fi 在 5 GHz 时 AirDrop 在 2.4 GHz 信道 6 待命，其他情况使用 5 GHz 信道 149。设置中可以固定信道。黑苹果（例如使用 AirportMtkWlan kext）只在自己的 Wi-Fi 信道监听，未连 Wi-Fi 时在信道 6，所以请固定信道 6（并让 Mac 不连 Wi-Fi 或连在信道 6 的 2.4 GHz 网络），或让两者都连在信道 149 的 5 GHz 网络。
+- 接收的文件保存到 `Download/AirDrop`；设置中可以把照片视频和其他文件分别保存到自选文件夹。AirDrop 名称可以和设备名称不同。
 - 卸载应用就会移除服务：看门狗发现包名消失后，会在 90 秒后自动清理。应用内的“移除服务”按钮则会立即清理。
 
 ## 安装

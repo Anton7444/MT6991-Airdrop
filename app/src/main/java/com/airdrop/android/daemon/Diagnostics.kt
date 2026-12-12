@@ -36,7 +36,14 @@ object Diagnostics {
                 line("Radio bundled / installed", "${RadioInstaller.bundledVersion(ctx)} / ${RadioInstaller.installedVersion()}")
                 line("Health", Hub.health.value.name)
                 line("AirDrop switch", Hub.airdrop.value.toString())
-                line("Wi-Fi policy", Hub.policy.value.name)
+                line("AirDrop channel", Hub.channel.value.name + " / " + RadioInstaller.rootOutput(
+                    "echo pin=\$(cat /data/adb/owly/channel-pin 2>/dev/null || echo none) " +
+                        "wifi=\$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ { print int(\$2); exit }') " +
+                        "daemon=\$(for p in \$(pidof owly); do readlink /proc/\$p/exe; done | sed 's,.*/profiles/6/.*,6,; s,.*/owly\$,149,' | head -1)",
+                    10,
+                ).trim())
+                line("AirDrop name", if (Hub.airDropName.value.isBlank()) "device name" else "custom")
+                line("Save folders", "media=${SaveDirs.mediaDir(ctx)} other=${SaveDirs.otherDir(ctx)} auto-open=${Hub.autoOpenReceived}")
                 line("Daemon connected", Hub.connected.value.toString())
                 line("Daemon responsive", runCatching { RadioInstaller.daemonResponsive() }.getOrDefault(false).toString())
                 val st = Hub.status.value
