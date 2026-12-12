@@ -897,6 +897,7 @@ object Hub {
     }
 
     private const val WAKE_ASKED_MS = 60_000L
+    private const val SEND_WAKE_MS = 180_000L
 
     @Volatile private var lastDiscoverAt = 0L
     @Volatile private var lastDiscoverOn = false
@@ -1352,6 +1353,13 @@ object Hub {
                 val paths = o.optJSONArray("paths")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
                 val urls = o.optJSONArray("urls")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
                 panelIdentitySend(o.optString("mac"), paths, urls)
+                return
+            }
+            if (o.optString("ev") == "send_wake") {
+                // The module is about to switch channels for a send, or the send is still waiting: advertise
+                // the BLE wake from here until the send ends (released with the send's own hold).
+                val mac = o.optString("mac")
+                if (mac.isNotEmpty()) wakeReceiver(wakeFor(mac), SEND_WAKE_MS)
                 return
             }
             if (o.optString("ev") == "identity_cancel") {

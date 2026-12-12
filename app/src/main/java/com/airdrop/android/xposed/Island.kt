@@ -153,6 +153,14 @@ object Island {
      * two and never meet this. While a send waits like that, keep the iPhone's AirDrop awake: a new BLE wake
      * (fresh random bytes) and a fresh round of discovery every few seconds, until bytes start moving.
      */
+    /**
+     * The app's own BLE wake is the one known to bring the iPhone back (its log shows it advertising); this
+     * process's may not be running at all. Ask the app to advertise for this send until it ends.
+     */
+    private fun askAppToWake(mac: String) {
+        relay(org.json.JSONObject().put("ev", "send_wake").put("mac", mac).toString())
+    }
+
     private fun keepAwakeWhileAsking(mac: String) {
         if (!keepingAwake.add(mac)) return
         Thread({
@@ -166,10 +174,12 @@ object Island {
                     module.log(
                         android.util.Log.INFO, Module.TAG,
                         "keeping ${com.airdrop.android.daemon.Redact.mac(mac)} awake while the send is prepared " +
-                            "(${(System.currentTimeMillis() - t0) / 1000} s, last seen ${peerSeenAt[mac]?.let { "${(System.currentTimeMillis() - it) / 1000} s ago" } ?: "never"})",
+                            "(${(System.currentTimeMillis() - t0) / 1000} s, last seen ${peerSeenAt[mac]?.let { "${(System.currentTimeMillis() - it) / 1000} s ago" } ?: "never"}, " +
+                        "share app BLE ${if (com.airdrop.android.ble.BleWakeAdvertiser.isAdvertising) "on" else "off"})",
                         null,
                     )
                     runCatching { com.airdrop.android.ble.BleWakeAdvertiser.refresh("keeping the receiver awake") }
+                    askAppToWake(mac)
                     client.send(Cmd.discover(false), ttlMs = 5_000L)
                     try { Thread.sleep(300) } catch (_: InterruptedException) { }
                     client.send(Cmd.discover(true), ttlMs = 5_000L)
@@ -223,6 +233,9 @@ object Island {
         }
         try {
             module.log(android.util.Log.INFO, Module.TAG, "Wi-Fi steps aside for this send ($mb)", null)
+            // The session restarts on another channel and the iPhone drops us; without a BLE wake it does not
+            // look for us again (1.0.29: never seen again in 53 s). Have the app advertise through the switch.
+            if (mac != null) askAppToWake(mac)
             yielded = true
             flipping = true
             activeSeen = false
@@ -674,7 +687,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix29-stable"
+    private const val BUILD = "fix30-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -813,7 +826,7 @@ object Island {
 
     private val RELAYED = setOf(
         "native_receive",
-        "peers", "transfer", "incoming", "receiving", "received", "urls", "withdrawn", "failed", "show", "wake", "pong", "search",
+        "peers", "transfer", "incoming", "receiving", "received", "urls", "withdrawn", "failed", "show", "wake", "send_wake", "pong", "search",
         "identity_send", "identity_cancel",
     )
 
