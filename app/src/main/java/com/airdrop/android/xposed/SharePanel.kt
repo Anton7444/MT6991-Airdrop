@@ -411,7 +411,7 @@ object SharePanel {
                 // With faster sends on, a large send moves to 5 GHz first (blocks this worker, not the UI).
                 if (!viaIdentity && paths.isNotEmpty()) {
                     task.checkActive()
-                    Island.stepAsideIfWorth(totalBytes) { task.cancelled }
+                    Island.stepAsideIfWorth(totalBytes, key.removePrefix(PREFIX)) { task.cancelled }
                     if (task.cancelled) Island.abandonStepAside()
                     task.checkActive()
                 }

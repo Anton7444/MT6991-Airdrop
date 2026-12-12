@@ -47,6 +47,8 @@ object Island {
     private class SendTrack(val task: String, var lastPct: Int = -1)
     private val sendTracks = ConcurrentHashMap<String, SendTrack>()
     private val peerNames = ConcurrentHashMap<String, String>()
+    /** When each peer last showed up in the daemon's list, so a send after the switch waits for its target. */
+    private val peerSeenAt = ConcurrentHashMap<String, Long>()
 
     private fun onSendEvent(o: Outgoing) {
         val c = sendCard ?: return
@@ -108,7 +110,7 @@ object Island {
         asked: Long = System.currentTimeMillis(),
         onUnreachable: () -> Unit,
     ) {
-        if (allowYield) stepAsideIfWorth(totalBytes) { (cancelledAt[mac] ?: 0L) >= asked }
+        if (allowYield) stepAsideIfWorth(totalBytes, mac) { (cancelledAt[mac] ?: 0L) >= asked }
         // Cancelled while Wi-Fi was stepping aside: the daemon never had the send, so its cancel did nothing.
         if ((cancelledAt[mac] ?: 0L) >= asked) {
             module.log(android.util.Log.INFO, Module.TAG, "send cancelled while switching; not sending", null)
@@ -131,9 +133,19 @@ object Island {
      * A switch made for a send that will not happen (cancelled, or failed): put coexistence back now instead
      * of after the 90 s fallback, unless another transfer is using the 5 GHz channel.
      */
+    @Volatile private var discoveringForSwitch = false
+
+    /** Stops the discovery a fast send turned on, unless the app or the share panel still wants it. */
+    private fun endSwitchDiscovery() {
+        if (!discoveringForSwitch) return
+        discoveringForSwitch = false
+        if (!wantDiscover && !SharePanel.isScanning) client.send(Cmd.discover(false), ttlMs = 10_000L)
+    }
+
     fun abandonStepAside() {
         if (!yielded || sendTracks.isNotEmpty() || live.isNotEmpty()) return
         yielded = false
+        endSwitchDiscovery()
         module.log(android.util.Log.INFO, Module.TAG, "no send after the switch; Wi-Fi coexistence back on", null)
         client.send(Cmd.setCoex(true), ttlMs = 10_000L)
     }
@@ -148,11 +160,11 @@ object Island {
     /** The app's sends and the share panel's run on different threads; one switch at a time. */
     private val stepAsideLock = Any()
 
-    fun stepAsideIfWorth(totalBytes: Long, cancelled: () -> Boolean = { false }) = synchronized(stepAsideLock) {
-        stepAside(totalBytes, cancelled)
+    fun stepAsideIfWorth(totalBytes: Long, mac: String? = null, cancelled: () -> Boolean = { false }) = synchronized(stepAsideLock) {
+        stepAside(totalBytes, mac, cancelled)
     }
 
-    private fun stepAside(totalBytes: Long, cancelled: () -> Boolean) {
+    private fun stepAside(totalBytes: Long, mac: String?, cancelled: () -> Boolean) {
         if (!yieldSends || !coexWantedNow || !yieldHelps()) return
         val mb = if (totalBytes >= 0) "${totalBytes / 1_000_000} MB" else "size unknown"
         if (totalBytes in 0 until FAST_SEND_MIN_BYTES) {
@@ -197,9 +209,27 @@ object Island {
                 client.send(Cmd.setCoex(true), ttlMs = 10_000L)
                 return
             }
-            // Peers announce themselves again on the new channel; give them a moment before /Discover.
-            try { Thread.sleep(2_500) } catch (_: InterruptedException) { }
-            module.log(android.util.Log.INFO, Module.TAG, "on 5 GHz after ${System.currentTimeMillis() - t0} ms", null)
+            // The restarted session has dropped every peer and forgotten that it was discovering. Discover again
+            // (that is what wakes the iPhone's AWDL on the new channel) and wait for the target to show up:
+            // sending before it is back fails with "timed out" when the connection to it gets no answer.
+            val up = System.currentTimeMillis()
+            client.send(Cmd.discover(true), ttlMs = 10_000L)
+            var back = mac == null
+            while (System.currentTimeMillis() - up < 20_000L) {
+                if (cancelled()) break
+                if (mac != null && (peerSeenAt[mac] ?: 0L) > up) { back = true; break }
+                if (mac == null && System.currentTimeMillis() - up >= 2_500L) break
+                try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+            }
+            // A short settle so the peer's addresses are in place before the connection.
+            if (mac != null && back) try { Thread.sleep(500) } catch (_: InterruptedException) { }
+            // Kept on until the send is over (see endSwitchDiscovery): the send needs the peer in place.
+            discoveringForSwitch = true
+            module.log(
+                android.util.Log.INFO, Module.TAG,
+                "on 5 GHz after ${System.currentTimeMillis() - t0} ms" + if (mac != null) (if (back) "; peer is back" else "; peer not seen yet, sending anyway") else "",
+                null,
+            )
         } finally { flipping = false }
     }
 
@@ -230,6 +260,7 @@ object Island {
         android.os.Handler(worker.looper).postDelayed({
             if (restoreAt == at && yielded && (activeSeen || System.currentTimeMillis() - dispatchedAt >= 90_000L) && sendTracks.isEmpty() && live.isEmpty()) {
                 yielded = false
+                endSwitchDiscovery()
                 module.log(android.util.Log.INFO, Module.TAG, "transfer over; Wi-Fi coexistence back on", null)
                 client.send(Cmd.setCoex(true), ttlMs = 10_000L)
             }
@@ -321,6 +352,9 @@ object Island {
     }
 
     private fun nativeSignal(finished: Boolean) {
+        // Pausing Wi-Fi for a fast send makes OShare log the same lifecycle lines as a receive of its own.
+        // Taken for one, they stopped discovery mid-switch and the iPhone never came back on the new channel.
+        if (!finished && (flipping || yielded)) return
         val at = SystemClock.elapsedRealtime()
         val wasActive = native.active(at)
         if (finished && !wasActive) return
@@ -595,7 +629,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix27-stable"
+    private const val BUILD = "fix28-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -1104,7 +1138,8 @@ object Island {
                     }
                 }
                 is Event.Peers -> {
-                    e.peers.forEach { peerNames[it.mac] = it.name }
+                    val seen = System.currentTimeMillis()
+                    e.peers.forEach { peerNames[it.mac] = it.name; peerSeenAt[it.mac] = seen }
                     module.log(
                     android.util.Log.INFO,
                     Module.TAG,
