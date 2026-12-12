@@ -39,6 +39,11 @@ REFRESH_AT=480
 SESSION_GRACE_SKIPS=2
 
 PROFILE_6=$MODDIR/profiles/6/owly
+PROFILE_48=$MODDIR/profiles/48/owly
+# Where a fast send left Wi-Fi: its 5 GHz frequency before it stepped aside.
+WIFI5_FILE=$STATE/wifi-5g
+STEP_BACK_FOR=90      # seconds after a fast send in which that is trusted
+step_back_until=0
 
 # Channel 149 (5 GHz) is fast but, beside Wi-Fi on another 5 GHz channel, makes
 # the chip switch channels and slows Wi-Fi to a crawl. Channel 6 (2.4 GHz) leaves
@@ -49,7 +54,8 @@ PROFILE_6=$MODDIR/profiles/6/owly
 #   Wi-Fi on 2.4 GHz    -> 149 (other band, full speed)
 #   Wi-Fi off           -> 149
 # channel-pin (written by the app) overrides this with 6 or 149, for Macs whose
-# AWDL can only listen on one channel. With the
+# AWDL can only listen on one channel, or with the experimental 48 (Wi-Fi's own
+# channel on the owner's router; whether an iPhone follows is untested). With the
 # "faster sends" option a send turns coexistence off for its duration, which
 # moves it to 149 and pauses Wi-Fi until the send is over.
 wifi_freq() { iw dev wlan0 link 2>/dev/null | awk '/^[[:space:]]*freq:/ { print int($2); exit }'; }
@@ -57,6 +63,7 @@ preferred_channel() {
     case "$(cat "$S/channel-pin" 2>/dev/null)" in
         6) [ -x "$PROFILE_6" ] && { echo 6; return; } ;;
         149) echo 149; return ;;
+        48) [ -x "$PROFILE_48" ] && { echo 48; return; } ;;
     esac
     [ -x "$PROFILE_6" ] || { echo 149; return; }
     # Coexistence off: the app's "faster sends" option has Wi-Fi step aside for a
@@ -64,11 +71,20 @@ preferred_channel() {
     [ -f "$S/coex-on" ] || { echo 149; return; }
     frequency=$(wifi_freq)
     case "$frequency" in
+        5[0-8][0-9][0-9]) echo "$frequency" > "$WIFI5_FILE" 2>/dev/null ;;
+    esac
+    case "$frequency" in
         5745) echo 149 ;;
         5[0-8][0-9][0-9]) echo 6 ;;
-        2[0-9][0-9][0-9]) echo 149 ;;
+        2[0-9][0-9][0-9])
+            # Just after a fast send Wi-Fi is about to be moved back to 5 GHz: keep it free.
+            if step_back_due; then echo 6; else echo 149; fi ;;
         "")
-            if [ "$(settings get global wifi_on 2>/dev/null)" = 1 ]; then
+            if [ "$(settings get global wifi_on 2>/dev/null)" = 1 ] && step_back_due; then
+                # Wi-Fi is rejoining after a fast send: free 5 GHz for it first,
+                # or it lands on 2.4 GHz and stays there.
+                echo 6
+            elif [ "$(settings get global wifi_on 2>/dev/null)" = 1 ]; then
                 # Between networks or scanning: stay put rather than restart twice.
                 echo "${CH:-149}"
             else
@@ -77,6 +93,16 @@ preferred_channel() {
             ;;
         *) echo 149 ;;
     esac
+}
+
+# Right after a fast send, while Wi-Fi was on 5 GHz other than 149 before it.
+step_back_due() {
+    [ "$(date +%s)" -lt "$step_back_until" ] || return 1
+    case "$(cat "$WIFI5_FILE" 2>/dev/null)" in
+        5745|"") return 1 ;;
+        5[0-8][0-9][0-9]) return 0 ;;
+    esac
+    return 1
 }
 
 # Leave the cgroups of whatever started us. Started from the app's root shell the
@@ -294,6 +320,7 @@ start_owly() {
     rmmod owly_coex 2>/dev/null
     daemon=$MODDIR/owly
     [ "$CH" = 6 ] && daemon=$PROFILE_6
+    [ "$CH" = 48 ] && daemon=$PROFILE_48
     if command -v nice >/dev/null 2>&1; then
         setsid nice -n -5 "$daemon" android-daemon >> "$DAEMON_LOG" 2>&1 &
     else
@@ -317,14 +344,15 @@ airdrop_connection_open() {
 }
 
 light_rebuild() {
-    [ -e /sys/class/net/wondertap0 ] || return 1
+    [ -e /sys/class/net/wondertap0 ] || { log "  light rebuild: no wondertap0"; return 1; }
     if [ ! -e /sys/class/net/wonder0 ]; then
-        iw phy wonder interface add wonder0 type monitor 2>>"$LOG" || return 1
+        iw phy wonder interface add wonder0 type monitor 2>>"$LOG" || { log "  light rebuild: could not add wonder0"; return 1; }
     fi
-    ip link set wonder0 up 2>>"$LOG" || return 1
-    iw dev wonder0 set channel "$CH" 2>>"$LOG" || return 1
-    [ "$(cat /sys/class/net/wondertap0/operstate 2>/dev/null)" = up ] &&
-        [ "$(rx_nodrv)" = 0 ]
+    ip link set wonder0 up 2>>"$LOG" || { log "  light rebuild: wonder0 will not come up"; return 1; }
+    iw dev wonder0 set channel "$CH" 2>>"$LOG" || { log "  light rebuild: channel $CH refused"; return 1; }
+    tap=$(cat /sys/class/net/wondertap0/operstate 2>/dev/null)
+    [ "$tap" = up ] || { log "  light rebuild: wondertap0 is $tap"; return 1; }
+    [ "$(rx_nodrv)" = 0 ] || { log "  light rebuild: rx has no driver ($(rx_nodrv))"; return 1; }
 }
 
 # --- Giving 5 GHz back to Wi-Fi ----------------------------------------------
@@ -360,10 +388,12 @@ reclaim_due() {
         2[0-9][0-9][0-9]) [ -n "$on24_since" ] || on24_since=$(now) ;;
         *) on24_since=""; return 1 ;;
     esac
-    [ $(( $(now) - on24_since )) -ge "$RECLAIM_AFTER" ] || return 1
+    after=$RECLAIM_AFTER
+    step_back_due && after=5   # just after a fast send: Wi-Fi was on 5 GHz a minute ago
+    [ $(( $(now) - on24_since )) -ge "$after" ] || return 1
     [ "$(now)" -ge "$reclaim_next" ] || return 1
     # A 149 pin asks for 5 GHz on purpose; a fast send has Wi-Fi paused on purpose.
-    [ "$(cat "$S/channel-pin" 2>/dev/null)" = 149 ] && return 1
+    case "$(cat "$S/channel-pin" 2>/dev/null)" in 149|48) return 1 ;; esac
     [ -f "$S/coex-on" ] || return 1
     [ -x "$PROFILE_6" ] || return 1
     airdrop_connection_open && return 1
@@ -446,6 +476,7 @@ CH=$(preferred_channel)
 for daemon_pid in $(pidof owly); do
     case "$(readlink "/proc/$daemon_pid/exe")" in
         */profiles/6/owly) CH=6 ;;
+        */profiles/48/owly) CH=48 ;;
         */owly) CH=149 ;;
     esac
 done
@@ -579,6 +610,14 @@ while true; do
     [ -f "$S/coex-on" ] && coex=on
     # A change made during a transfer waits for it to end: restarting now would cut it off.
     if [ "$coex" != "${last_coex:-}" ] && ! airdrop_connection_open; then
+        stepped_back=""
+        if [ "$coex" = on ] && [ "${last_coex:-}" = off ]; then
+            # A fast send is over and Wi-Fi is rejoining. Let it find 5 GHz free
+            # (AirDrop to 6 at once, before the poll that would see it on 2.4),
+            # and if it lands on 2.4 anyway, win 5 GHz back without the usual wait.
+            step_back_until=$(( $(now) + STEP_BACK_FOR ))
+            step_back_due && stepped_back=1
+        fi
         last_coex=$coex
         between_rounds=0
         rm -f "$MARK"
@@ -586,7 +625,14 @@ while true; do
         if [ "$newch" != "$CH" ] && stop_owly; then
             CH=$newch
             idle_start_at=0
+            if [ -n "$stepped_back" ] && [ "$CH" = 6 ] && [ -e /sys/class/net/wonder0 ]; then
+                clear_awdl
+                iw dev wonder0 set channel 6 2>>"$LOG" || ip link set wonder0 down 2>>"$LOG"
+            fi
             log "coexistence is $coex; AirDrop channel $CH"
+        fi
+        if [ -n "$stepped_back" ]; then
+            reclaim_next=0; reclaim_fails=0
         fi
     fi
 

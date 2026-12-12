@@ -213,9 +213,11 @@ object Hub {
 
     /**
      * The AirDrop channel. Auto never takes Wi-Fi's band from it (see owly-watch.sh); the pins are for a Mac
-     * whose AWDL listens on one channel only.
+     * whose AWDL listens on one channel only. Ch48 is experimental and never chosen for the user: AirDrop on
+     * Wi-Fi's own channel (ch 48 on the owner's router), so the chip has nothing to switch; whether an iPhone
+     * keeps AWDL there is untested.
      */
-    enum class Channel(val pin: String?) { Auto(null), Ch6("6"), Ch149("149") }
+    enum class Channel(val pin: String?) { Auto(null), Ch6("6"), Ch149("149"), Ch48("48") }
 
     private val _channel = MutableStateFlow(Channel.Auto)
     val channel: StateFlow<Channel> = _channel

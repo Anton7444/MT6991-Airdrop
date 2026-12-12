@@ -11,7 +11,16 @@ with ZipFile(radio.parent / "assets/radio-mt6991.zip") as archive:
     assert archive.testzip() is None
     for name in ("bin/owly-watch.sh", "bin/speed-watch.sh", "bin/stack.sh", "bin/remove.sh", "service.sh"):
         assert archive.read(name) == (radio / Path(name).name).read_bytes(), name
-    for daemon in (archive.read("owly"), archive.read("profiles/6/owly")):
+    from struct import unpack_from
+    mov = lambda reg, ch: (0x52800000 | reg | (ch << 5)).to_bytes(4, "little")
+    for channel in (6, 48):
+        profile = archive.read(f"profiles/{channel}/owly")
+        assert profile[0x66068:0x6606C] == profile[0xD0308:0xD030C] == mov(0, channel), f"profile {channel}"
+        assert profile[0x66238:0x6623C] == profile[0x11F208:0x11F20C] == mov(4, channel), f"profile {channel}"
+        assert archive.read(f"profiles/{channel}/owly_coex.ko") == archive.read("owly_coex.ko")
+    for daemon in (archive.read("owly"), archive.read("profiles/6/owly"), archive.read("profiles/48/owly")):
+        # An iPhone answers /Ask only after its owner taps Accept (see patient_ask).
+        assert unpack_from("<QQ", daemon, 0x648480) == (16, 120), "ask timeout"
         # Gallery files go out through links into shared storage (see shared_storage_outbox).
         assert daemon[0x20C1DC:0x20C1E4] == bytes.fromhex("00441d91a1018052"), "outbox patch"
         assert daemon[0x20C1EC:0x20C1F0] == daemon[0x20C208:0x20C20C] == bytes.fromhex("03008052"), "outbox patch"

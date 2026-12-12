@@ -203,6 +203,8 @@
     <string name="channel_6_sub">較慢（約 4 MB/s）。</string>
     <string name="channel_149">5 GHz (149)</string>
     <string name="channel_149_sub">最快，但 Wi-Fi 在其他 5 GHz 頻道時會被拖慢。</string>
+    <string name="channel_48">5 GHz（48，實驗性）</string>
+    <string name="channel_48_sub">和 Wi-Fi（頻道 48）同一個頻道，兩邊都不用切換。未經測試：iPhone 可能在這裡看不到本機，傳不了就改回「自動」。</string>
     <string name="name_title">AirDrop 名稱</string>
     <string name="name_body">其他人看到的名稱：「%1$s」。</string>
     <string name="name_field">對方看到的名稱</string>
@@ -228,4 +230,5 @@
     <string name="advice_shared">AirDrop 在 2.4 GHz 待命（約 4 MB/s），讓 Wi-Fi 保持速度。想全速又不拖慢 Wi-Fi：把路由器 5 GHz 設為頻道 149，或讓這台改連 2.4 GHz Wi-Fi。</string>
     <string name="advice_149_slows">Wi-Fi 在其他 5 GHz 頻道，AirDrop 固定 149 會大幅拖慢 Wi-Fi。</string>
     <string name="advice_pinned_6">AirDrop 固定在 2.4 GHz（約 4 MB/s）。</string>
+    <string name="advice_pinned_48">AirDrop 固定在頻道 48（實驗性）。iPhone 看不到本機時請改回「自動」。</string>
 </resources>

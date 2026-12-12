@@ -14,7 +14,7 @@ mkdir -p "$S" "$STACK" /data/etc
 [ -f /data/etc/drivers.toml ] || cp -f "$MODDIR/etc/drivers.toml" /data/etc/drivers.toml
 
 chmod 700 "$MODDIR/owly" 2>/dev/null
-chmod 700 "$MODDIR/profiles/6/owly" 2>/dev/null
+chmod 700 "$MODDIR/profiles/"*/owly 2>/dev/null
 chmod 700 "$MODDIR/bin/"*.sh 2>/dev/null
 chmod 700 "$MODDIR/bin/speed-vcmd" 2>/dev/null
 setsid sh "$MODDIR/bin/speed-watch.sh" "$MODDIR" </dev/null >/dev/null 2>&1 &

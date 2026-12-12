@@ -113,8 +113,37 @@ def private_outbox(daemon: bytes) -> bytes:
             original[offset : offset + 4] = bytes.fromhex(old)
     return bytes(original)
 
-def channel_six_daemon(daemon: bytes) -> bytes:
+# The sender gives the receiver 20 s to answer /Ask (proto::sender::Config::new
+# loads Duration { secs: 20 } from this constant; nothing else reads it). An
+# iPhone answers /Ask only once its owner taps Accept, and its prompt shows up a
+# few seconds late, so a send the owner accepts at a normal pace fails with
+# "timed out". 120 s is what Apple's own sender allows.
+ASK_TIMEOUT = 0x648488  # vaddr 0xA48488, the secs half of the Duration
 
+def patient_ask(daemon: bytes) -> bytes:
+    secs = unpack_from("<Q", daemon, ASK_TIMEOUT)[0]
+    if secs == 120:
+        return daemon
+    if secs != 20 or unpack_from("<Q", daemon, ASK_TIMEOUT - 8)[0] != 16:
+        raise ValueError("Unexpected /Ask timeout in the daemon")
+    patched = bytearray(daemon)
+    pack_into("<Q", patched, ASK_TIMEOUT, 120)
+    return bytes(patched)
+
+def hasty_ask(daemon: bytes) -> bytes:
+    """The daemon as built, before patient_ask."""
+    if unpack_from("<Q", daemon, ASK_TIMEOUT)[0] != 120:
+        return daemon
+    original = bytearray(daemon)
+    pack_into("<Q", original, ASK_TIMEOUT, 20)
+    return bytes(original)
+
+# Channels a profile can be built for besides the daemon's own 149. 48 is the
+# experimental one: the 5 GHz channel the owner's Wi-Fi sits on, so the chip has
+# nothing to switch; whether an iPhone keeps AWDL there is not known.
+PROFILE_CHANNELS = (6, 48)
+
+def channel_daemon(daemon: bytes, channel: int) -> bytes:
     sites = (
         (0x66068, 0), (0x66238, 4),
         (0xD0308, 0), (0xD04D8, 4),
@@ -125,15 +154,15 @@ def channel_six_daemon(daemon: bytes) -> bytes:
         mov = 0x52800000 | register
         if unpack_from("<I", daemon, offset)[0] != mov | (149 << 5):
             raise ValueError(f"Unexpected channel instruction at {offset:#x}")
-        pack_into("<I", profile, offset, mov | (6 << 5))
+        pack_into("<I", profile, offset, mov | (channel << 5))
     return bytes(profile)
 
 MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.18-mt6991",
-        "versionCode=117",
+        "version=1.0.19-mt6991",
+        "versionCode=118",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -189,9 +218,9 @@ def main() -> None:
     staged = asset.with_suffix(".zip.new")
     try:
         with ZipFile(asset) as old, ZipFile(staged, "w") as new:
-            daemon = shared_storage_outbox(own_name_key(stored_archives(restore_wifi_policy(unstored(private_outbox(system_name_key(old.read("owly"))))))))
+            daemon = patient_ask(shared_storage_outbox(own_name_key(stored_archives(restore_wifi_policy(unstored(private_outbox(system_name_key(hasty_ask(old.read("owly"))))))))))
             for entry in old.infolist():
-                if entry.filename.startswith("profiles/6/"):
+                if entry.filename.startswith("profiles/"):
                     continue
                 if entry.filename == "bin/remove.sh":
                     continue
@@ -215,8 +244,9 @@ def main() -> None:
             remove = ZipInfo("bin/remove.sh")
             remove.external_attr = 0o755 << 16
             new.writestr(remove, (source / "remove.sh").read_bytes(), compress_type=ZIP_DEFLATED)
-            new.writestr(ZipInfo("profiles/6/owly"),channel_six_daemon(daemon), compress_type=ZIP_DEFLATED)
-            new.writestr(ZipInfo("profiles/6/owly_coex.ko"), old.read("owly_coex.ko"), compress_type=ZIP_DEFLATED)
+            for channel in PROFILE_CHANNELS:
+                new.writestr(ZipInfo(f"profiles/{channel}/owly"), channel_daemon(daemon, channel), compress_type=ZIP_DEFLATED)
+                new.writestr(ZipInfo(f"profiles/{channel}/owly_coex.ko"), old.read("owly_coex.ko"), compress_type=ZIP_DEFLATED)
         with ZipFile(staged) as check:
             damaged = check.testzip()
             if damaged:

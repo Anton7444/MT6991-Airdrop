@@ -45,7 +45,7 @@ object Diagnostics {
                 line("AirDrop channel", Hub.channel.value.name + " / " + RadioInstaller.rootOutput(
                     "echo pin=\$(cat /data/adb/owly/channel-pin 2>/dev/null || echo none) " +
                         "wifi=\$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ { print int(\$2); exit }') " +
-                        "daemon=\$(for p in \$(pidof owly); do readlink /proc/\$p/exe; done | sed 's,.*/profiles/6/.*,6,; s,.*/owly\$,149,' | head -1)",
+                        "daemon=\$(for p in \$(pidof owly); do readlink /proc/\$p/exe; done | sed 's,.*/profiles/\\([0-9]*\\)/.*,\\1,; s,.*/owly\$,149,' | head -1)",
                     10,
                 ).trim())
                 line("AirDrop name", if (Hub.airDropName.value.isBlank()) "device name" else "custom")

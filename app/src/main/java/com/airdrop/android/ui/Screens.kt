@@ -779,6 +779,7 @@ private fun WifiCard(connected: Boolean, status: Event.Status, coexRequestFailed
     val airdropText = when (radios.airdropChannel) {
         6 -> stringResource(R.string.airdrop_on_channel, 6, "2.4")
         149 -> stringResource(R.string.airdrop_on_channel, 149, "5")
+        48 -> stringResource(R.string.airdrop_on_channel, 48, "5")
         else -> stringResource(R.string.airdrop_not_running)
     }
     val shared = WifiBand.fit(radios.wifiMhz) == WifiBand.Fit.Shared
@@ -786,6 +787,7 @@ private fun WifiCard(connected: Boolean, status: Event.Status, coexRequestFailed
         !radios.known -> null
         channel == Hub.Channel.Ch149 && shared -> stringResource(R.string.advice_149_slows)
         channel == Hub.Channel.Ch6 -> stringResource(R.string.advice_pinned_6)
+        channel == Hub.Channel.Ch48 -> stringResource(R.string.advice_pinned_48)
         shared -> stringResource(R.string.advice_shared)
         else -> stringResource(R.string.advice_full)
     }
@@ -810,6 +812,7 @@ private fun WifiCard(connected: Boolean, status: Event.Status, coexRequestFailed
             Hub.Channel.Auto to (R.string.channel_auto to R.string.channel_auto_sub),
             Hub.Channel.Ch6 to (R.string.channel_6 to R.string.channel_6_sub),
             Hub.Channel.Ch149 to (R.string.channel_149 to R.string.channel_149_sub),
+            Hub.Channel.Ch48 to (R.string.channel_48 to R.string.channel_48_sub),
         )
         Text(
             stringResource(R.string.channel_title),

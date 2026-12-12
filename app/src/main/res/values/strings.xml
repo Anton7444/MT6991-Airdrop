@@ -203,6 +203,8 @@
     <string name="channel_6_sub">Slower (about 4 MB/s).</string>
     <string name="channel_149">5 GHz (149)</string>
     <string name="channel_149_sub">Fastest, but slows Wi-Fi on another 5 GHz channel.</string>
+    <string name="channel_48">5 GHz (48, experimental)</string>
+    <string name="channel_48_sub">Same channel as Wi-Fi on ch 48, so neither has to switch. Untested: an iPhone may not see this device here. Use Auto if sends stop working.</string>
     <string name="name_title">AirDrop name</string>
     <string name="name_body">Others see this device as “%1$s”.</string>
     <string name="name_field">Name shown to others</string>
@@ -228,4 +230,5 @@
     <string name="advice_shared">AirDrop waits on 2.4 GHz (about 4 MB/s) so Wi-Fi keeps its speed. For full speed without slowing Wi-Fi, set the router\'s 5 GHz to channel 149, or connect this device to 2.4 GHz Wi-Fi.</string>
     <string name="advice_149_slows">Wi-Fi is on another 5 GHz channel: with AirDrop pinned to 149 Wi-Fi slows down a lot.</string>
     <string name="advice_pinned_6">AirDrop is pinned to 2.4 GHz (about 4 MB/s).</string>
+    <string name="advice_pinned_48">AirDrop is pinned to ch 48 (experimental). If the iPhone does not see this device, go back to Auto.</string>
 </resources>
