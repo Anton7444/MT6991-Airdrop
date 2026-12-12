@@ -99,6 +99,18 @@ object BleWakeAdvertiser {
         }
     }
 
+    /** The payload's inputs changed outside [setContactHashes] (the Apple ID's hashes loaded): advertise anew. */
+    fun refresh(why: String) {
+        onThread {
+            val ctx = app
+            if (running && holds.isNotEmpty() && ctx != null) {
+                DiagLog.i(TAG, "$MARK $why; restarting the advertisement")
+                end(why)
+                begin(ctx, holds.first(), why)
+            }
+        }
+    }
+
     fun hex(b: ByteArray): String = b.joinToString(" ") { "%02x".format(it) }
 
     fun start(reason: String, holdMs: Long = 0) {
@@ -331,10 +343,12 @@ object BleWakeAdvertiser {
         else ctx.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     private fun onThread(block: () -> Unit) {
-        handler().post(Runnable { runCatching(block).onFailure { DiagLog.w(TAG, "$MARK advertising task failed: $it") } })
+        val task = Runnable { runCatching(block).onFailure { DiagLog.w(TAG, "$MARK advertising task failed: $it") } }
+        // The thread may have just been retired as idle; the task then goes to a new one instead of being lost.
+        if (!handler().post(task)) handler().post(task)
     }
 
-    private fun handler(): Handler {
+    @Synchronized private fun handler(): Handler {
         handler?.let { return it }
         val t = HandlerThread("airdrop-ble-wake").apply { isDaemon = true; start() }
         thread = t
@@ -365,10 +379,14 @@ object BleWakeAdvertiser {
 
     private fun scheduleIdle() {
         if (holds.isNotEmpty() || running) { armSweep(); return }
-        val h = handler ?: return
+        val h: Handler
+        val t: HandlerThread?
+        synchronized(this) {
+            h = handler ?: return
+            t = thread
+            handler = null; thread = null
+        }
         h.removeCallbacks(sweep)
-        val t = thread
-        handler = null; thread = null
         h.postAtFrontOfQueue { runCatching { t?.quitSafely() } }
     }
 }

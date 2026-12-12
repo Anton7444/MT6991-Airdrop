@@ -24,6 +24,7 @@ for pid in $pids; do
     tries=0
     while kill -0 "$pid" 2>/dev/null; do
         [ "$tries" -lt 10 ] || { echo "Radio process $pid did not stop"; exit 1; }
+        [ "$tries" = 5 ] && kill -9 "$pid" 2>/dev/null
         sleep 1; tries=$((tries + 1))
     done
 done
@@ -44,7 +45,7 @@ fi
 settings put system oshare_state "$orig"
 settings delete global airdrop_awdl_tx
 settings delete global airdrop_island_stamp
-# Shared /data/adb/owly, /data/etc, old installations and logs are retained.
+# Shared /data/adb/owly, /data/etc and logs are retained; leftover copies of earlier installs are not.
 if [ -f "$BOOT" ] && grep -q -F "$D/service.sh" "$BOOT"; then
     rm -f "$BOOT" || exit 1
 fi
@@ -54,5 +55,6 @@ if [ -f "$SPEED_BOOT" ] && grep -q -F "$D/" "$SPEED_BOOT"; then
 fi
 rm -f "/data/user/0/$SHARE/files/$TOKEN"
 rm -rf "$D" || exit 1
+rm -rf "$D".old.* "$D".boot-old.* "$D".failed.* 2>/dev/null
 [ ! -e "$D" ] || exit 1
 echo SKY_REMOVED

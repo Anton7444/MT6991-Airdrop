@@ -183,7 +183,7 @@ fun NearbyScreen(padding: PaddingValues) {
     LaunchedEffect(screenOwner) {
         screenOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             Hub.refreshStatus()
-            Hub.refreshDiscovery()
+            Hub.refreshDiscovery(wanted = enabled && connected && status.on)
             Hub.checkHealthNow()
         }
     }

@@ -136,16 +136,21 @@ class ShareTargetActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        Hub.sleepReceiver(WAKE)
-        if (!isChangingConfigurations) com.airdrop.android.daemon.AppleIdentity.stopSearch()
+        if (!isChangingConfigurations) Hub.discover(false, wake = WAKE) else Hub.sleepReceiver(WAKE)
         super.onDestroy()
     }
 
     @Suppress("DEPRECATION")
-    private fun sharedUris(i: Intent): List<Uri> = when (i.action) {
-        Intent.ACTION_SEND -> listOfNotNull(i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
-        Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
-        else -> emptyList()
+    private fun sharedUris(i: Intent): List<Uri> {
+        val streams = when (i.action) {
+            Intent.ACTION_SEND -> listOfNotNull(i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> emptyList()
+        }
+        // Some apps put the files only in the clip, which also carries the read grant.
+        val clip = i.clipData
+        val clipped = if (clip == null) emptyList() else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+        return (streams + clipped).distinct()
     }
 }
 

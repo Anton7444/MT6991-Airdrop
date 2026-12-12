@@ -22,7 +22,8 @@ object Diagnostics {
         names += Hub.seenNames()
         // File names in older log lines: what is in the received list, moved files and recent sends.
         Hub.inbox.value.forEach { names += it.name }
-        SaveDirs.moved(ctx).forEach { names += it.name }
+        SaveDirs.moved(ctx).forEach { names += it.name; names += it.from }
+        names += Hub.airDropName.value
         Hub.sent.value.values.forEach { item -> names += item.names }
         runCatching { Settings.Global.getString(ctx.contentResolver, Settings.Global.DEVICE_NAME) }.getOrNull()?.let { names += it }
         runCatching { Settings.Secure.getString(ctx.contentResolver, "bluetooth_name") }.getOrNull()?.let { names += it }

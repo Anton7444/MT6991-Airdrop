@@ -27,6 +27,9 @@ import java.util.concurrent.ConcurrentHashMap
 object Island {
     private const val ACTIVITY = "com.oplus.oshare.ui.ReceiveDialogActivity"
 
+    /** Hooks that log every field the system card is given, names included; only for working on the card. */
+    private const val CARD_PROBES = false
+
     private const val S_ASK = 0
     private const val S_PROGRESS = 1
     private const val S_DONE = 2
@@ -92,7 +95,7 @@ object Island {
     @Suppress("DEPRECATION")
     private fun yieldHelps(): Boolean = runCatching {
         val f = app.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.frequency ?: 0
-        f in 4900..5899 && f != 5745
+        f in 5000..5899 && f != 5745
     }.getOrDefault(false)
 
     private fun setYield(on: Boolean) {
@@ -102,18 +105,24 @@ object Island {
 
     fun dispatchSend(
         mac: String, paths: List<String>, urls: List<String>, allowYield: Boolean = true, totalBytes: Long = -1L,
+        asked: Long = System.currentTimeMillis(),
         onUnreachable: () -> Unit,
     ) {
-        val asked = System.currentTimeMillis()
-        if (allowYield) stepAsideIfWorth(totalBytes)
+        if (allowYield) stepAsideIfWorth(totalBytes) { (cancelledAt[mac] ?: 0L) >= asked }
         // Cancelled while Wi-Fi was stepping aside: the daemon never had the send, so its cancel did nothing.
         if ((cancelledAt[mac] ?: 0L) >= asked) {
             module.log(android.util.Log.INFO, Module.TAG, "send cancelled while switching; not sending", null)
             abandonStepAside()
             return
         }
-        client.send(Cmd.send(mac, paths, urls), ttlMs = 10_000L, onUnreachable)
+        client.send(Cmd.send(mac, paths, urls), ttlMs = 10_000L) {
+            abandonStepAside()
+            onUnreachable()
+        }
     }
+
+    /** Copies still running for a send from the app, so a cancel stops them instead of waiting them out. */
+    private val preparing = ConcurrentHashMap<String, com.airdrop.android.daemon.SendPreparation>()
 
     /** When the app last cancelled a send to each peer, so a send held up by the switch is not sent after it. */
     private val cancelledAt = ConcurrentHashMap<String, Long>()
@@ -136,7 +145,7 @@ object Island {
      * about 4 MB/s on 2.4 GHz against several times that on 149, smaller sends finish sooner without it, size
      * unknown counts as large), and when nothing is downloading over Wi-Fi, which the pause would cut off.
      */
-    fun stepAsideIfWorth(totalBytes: Long) {
+    fun stepAsideIfWorth(totalBytes: Long, cancelled: () -> Boolean = { false }) {
         if (!yieldSends || !coexWantedNow || !yieldHelps()) return
         val mb = if (totalBytes >= 0) "${totalBytes / 1_000_000} MB" else "size unknown"
         if (totalBytes in 0 until FAST_SEND_MIN_BYTES) {
@@ -159,6 +168,12 @@ object Island {
             sawDownSince = 0L
             var switched = false
             while (System.currentTimeMillis() - t0 < 45_000L) {
+                if (cancelled()) {
+                    module.log(android.util.Log.INFO, Module.TAG, "send cancelled during the switch; Wi-Fi coexistence back on", null)
+                    yielded = false
+                    client.send(Cmd.setCoex(true), ttlMs = 10_000L)
+                    return
+                }
                 val waited = System.currentTimeMillis() - t0
                 if (statusAt > t0 && sessionOn == true && !coexWantedNow && (sawDownSince >= t0 || waited > 15_000L)) {
                     switched = true
@@ -527,6 +542,7 @@ object Island {
                     }
                     "cancel" -> i.getStringExtra("mac")?.let {
                         cancelledAt[it] = System.currentTimeMillis()
+                        preparing.remove(it)?.cancel()
                         client.send(Cmd.cancel(it))
                     }
                     "policy" -> setYield(i.getBooleanExtra("yield", true))
@@ -566,7 +582,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix18-stable"
+    private const val BUILD = "fix19-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -614,11 +630,15 @@ object Island {
         val clip = i.clipData
         val uris = if (clip == null) emptyList() else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
         val text = i.getStringExtra("text").orEmpty()
+        val asked = System.currentTimeMillis()
+        val cancelled = { (cancelledAt[mac] ?: 0L) >= asked }
         relay(org.json.JSONObject().put("ev", "transfer").put("mac", mac).put("state", "asking").toString())
         stager.execute {
             val box = File(app.cacheDir, "owly-send/${java.util.UUID.randomUUID()}").apply { mkdirs() }
             val paths = ArrayList<String>()
             val copy = com.airdrop.android.daemon.SendPreparation()
+            preparing[mac] = copy
+            if (cancelled()) copy.cancel()
             try {
                 val used = HashSet<String>()
                 // Files the app found in shared storage: root reads them in place, so only a link is made.
@@ -648,15 +668,26 @@ object Island {
                         // Keep the name reserved if the failed link could not be removed.
                         if (link.delete()) used.remove(link.name)
                     }
+                    if (cancelled()) error("cancelled")
                     val f = File(box, uniqueName(used, nameOf(uri)))
                     val input = app.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
                     copy.copy(input, f)
                     paths += f.path
                 }
             } catch (t: Throwable) {
-                module.log(android.util.Log.WARN, Module.TAG, "can't read the shared files", t)
                 box.deleteRecursively()
-                failSend(mac, "Could not read the shared file")
+                if (cancelled()) {
+                    module.log(android.util.Log.INFO, Module.TAG, "send cancelled while its files were being read", null)
+                } else {
+                    module.log(android.util.Log.WARN, Module.TAG, "can't read the shared files", t)
+                    failSend(mac, "Could not read the shared file")
+                }
+                return@execute
+            } finally {
+                preparing.remove(mac, copy)
+            }
+            if (cancelled()) {
+                box.deleteRecursively()
                 return@execute
             }
             val urls = ArrayList<String>()
@@ -669,7 +700,7 @@ object Island {
                 failSend(mac, "Nothing to send")
                 return@execute
             }
-            dispatchSend(mac, paths, urls, totalBytes = i.getLongExtra("total_bytes", -1L)) {
+            dispatchSend(mac, paths, urls, totalBytes = i.getLongExtra("total_bytes", -1L), asked = asked) {
                 module.log(android.util.Log.WARN, Module.TAG, "send to $mac never reached the daemon", null)
                 failSend(mac, "The AirDrop service is not responding")
             }
@@ -800,8 +831,10 @@ object Island {
             if (card == null && sendCard != null) hookCardButtons(loader)
             if (card != null) {
                 hookCardButtons(loader)
-                CardProbe.install(module, app, loader)
-                CardDataProbe.install(module, loader)
+                if (CARD_PROBES) {
+                    CardProbe.install(module, app, loader)
+                    CardDataProbe.install(module, loader)
+                }
                 module.log(android.util.Log.INFO, Module.TAG, "using the live-activity card", null)
             } else {
                 module.log(android.util.Log.WARN, Module.TAG, "live card not found, falling back to the full-screen dialog", null)
@@ -831,8 +864,8 @@ object Island {
 
             module.log(
                 android.util.Log.INFO, Module.TAG,
-                "card call method=$method arg=$arg event=$event waiting=$waiting live=${live.keys} " +
-                    "extras=${CardProbe.dumpBundle(extras)}",
+                "card call method=$method arg=${com.airdrop.android.daemon.Redact.text(arg.toString())} event=$event " +
+                    "waiting=$waiting live=${live.keys} extras=${extras?.keySet()?.sorted()}",
                 null,
             )
 
@@ -1084,7 +1117,7 @@ object Island {
                     module.log(
                     android.util.Log.INFO,
                     Module.TAG,
-                    "discovery returned ${e.peers.size}: " + e.peers.joinToString { "${it.name}/${it.mac}" },
+                    "discovery returned ${e.peers.size}: " + e.peers.joinToString { "${com.airdrop.android.daemon.Redact.name(it.name)}/${com.airdrop.android.daemon.Redact.mac(it.mac)}" },
                     null,
                 )
                 }
@@ -1112,7 +1145,7 @@ object Island {
                 if (live.remove(i.id) != null) { client.send(Cmd.answer(i.id, false)); if (current == i.id) current = -1 }
             }
             c.show(app)
-            module.log(android.util.Log.INFO, Module.TAG, "raised the live card for ${i.from}", null)
+            module.log(android.util.Log.INFO, Module.TAG, "raised the live card for ${com.airdrop.android.daemon.Redact.name(i.from)}", null)
         } catch (t: Throwable) {
             module.log(android.util.Log.WARN, Module.TAG, "live card unavailable, using the dialog", t)
             show(askIntent(i))

@@ -72,6 +72,10 @@ finish() {
         if [ "$STOPPED" = 1 ] && [ -f "$D/service.sh" ]; then start_radio; fi
         echo 'Installation failed; previous installation and boot entry restored where available'
     fi
+    if [ "$COMMITTED" = 1 ]; then
+        # The new installation runs; earlier copies only take space now.
+        rm -rf "$BACKUP" "$BOOT_BACKUP" "$D".old.* "$D".boot-old.* "$D".failed.* 2>/dev/null
+    fi
     rm -rf "$STAGE"
     rm -f "$BOOT_NEW"
     exit "$rc"

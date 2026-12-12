@@ -395,7 +395,7 @@ object SharePanel {
                 // With faster sends on, a large send moves to 5 GHz first (blocks this worker, not the UI).
                 if (key !in identityKeys && paths.isNotEmpty()) {
                     task.checkActive()
-                    Island.stepAsideIfWorth(totalBytes)
+                    Island.stepAsideIfWorth(totalBytes) { task.cancelled }
                     if (task.cancelled) Island.abandonStepAside()
                     task.checkActive()
                 }
@@ -412,6 +412,7 @@ object SharePanel {
                     }
                     // Enqueue only while this request still owns the slot, in the same order as cancellation.
                     client.send(command, ttlMs = 10_000L) {
+                        Island.abandonStepAside()
                         main.post { failed(key, box, "The AirDrop service is not responding") }
                     }
                 }

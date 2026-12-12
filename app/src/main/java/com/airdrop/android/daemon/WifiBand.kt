@@ -15,7 +15,7 @@ object WifiBand {
 
     fun bandOf(mhz: Int): Band = when {
         mhz in 2400..2500 -> Band.G24
-        mhz in 4900..5899 -> Band.G5
+        mhz in 5000..5899 -> Band.G5
         mhz in 5925..7125 -> Band.G6
         else -> Band.None
     }

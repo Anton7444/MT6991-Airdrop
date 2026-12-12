@@ -59,7 +59,12 @@ object AppleIdentity {
         reload(readHashes = false)
         if (_state.value.imported) Thread({
             val hashes = readBleHashes()
-            if (_state.value.imported) bleHashes = hashes
+            if (_state.value.imported && hashes != null) {
+                bleHashes = hashes
+                // Whatever went out before this used no hashes; Contacts Only devices ignore it.
+                com.airdrop.android.ble.BleWakeAdvertiser.refresh("contact hashes loaded")
+                Hub.refreshModuleState()
+            }
         }, "airdrop-identity-load").start()
     }
 
@@ -104,13 +109,37 @@ object AppleIdentity {
         }
     }
 
+    /**
+     * Country codes tried for numbers saved without one: the defaults plus this device's own country. A local
+     * number matches the sender only when completed with the right code, and every code here is tried.
+     */
+    private fun callingCodes(): String {
+        val defaults = listOf("852", "61", "86", "853", "886")
+        val iso = runCatching {
+            val tm = app.getSystemService(android.telephony.TelephonyManager::class.java)
+            listOf(tm?.simCountryIso, tm?.networkCountryIso, java.util.Locale.getDefault().country)
+                .firstOrNull { !it.isNullOrBlank() }
+        }.getOrNull()?.uppercase()
+        val own = iso?.let { CALLING_CODES[it] }
+        return (listOfNotNull(own) + defaults).distinct().joinToString(",")
+    }
+
+    private val CALLING_CODES = mapOf(
+        "HK" to "852", "MO" to "853", "TW" to "886", "CN" to "86", "AU" to "61", "NZ" to "64", "SG" to "65",
+        "MY" to "60", "JP" to "81", "KR" to "82", "TH" to "66", "PH" to "63", "ID" to "62", "VN" to "84",
+        "IN" to "91", "US" to "1", "CA" to "1", "GB" to "44", "IE" to "353", "DE" to "49", "FR" to "33",
+        "IT" to "39", "ES" to "34", "NL" to "31", "BE" to "32", "CH" to "41", "AT" to "43", "SE" to "46",
+        "NO" to "47", "DK" to "45", "FI" to "358", "PL" to "48", "PT" to "351", "RU" to "7", "TR" to "90",
+        "AE" to "971", "SA" to "966", "IL" to "972", "BR" to "55", "MX" to "52", "AR" to "54", "ZA" to "27",
+    )
+
     /** Blocking. Reads a vCard export for the Contacts Only receive filter. */
     @Synchronized fun importContacts(vcard: Uri): String? {
         val tmp = File(app.cacheDir, "contacts.vcf")
         val pending = File(app.filesDir, "contacts.pending")
         return try {
             copy(vcard, tmp)
-            val out = run(listOf(bin, "contacts", tmp.path, pending.path, "852,61,86,853,886"))
+            val out = run(listOf(bin, "contacts", tmp.path, pending.path, callingCodes()))
             val cards = out.firstNotNullOfOrNull { it.after("OK") }?.toIntOrNull()
             if (cards != null && pending.renameTo(contactsFile)) {
                 prefs.edit().putInt("contacts", cards).apply()
@@ -196,12 +225,12 @@ object AppleIdentity {
 
     private fun proxyAlive(): Boolean {
         val pid = runCatching { proxyPid.readText().trim().toInt() }.getOrNull() ?: return false
-        return su("grep -q libairid /proc/$pid/cmdline && echo yes").trim() == "yes"
+        return su("tr '\\0' ' ' < /proc/$pid/cmdline | grep -q libairid && echo yes").trim() == "yes"
     }
 
     private fun stopProxy() {
         val pid = runCatching { proxyPid.readText().trim().toInt() }.getOrNull()
-        val kill = pid?.let { "grep -q libairid /proc/$it/cmdline && kill -9 -- -$it; " }.orEmpty()
+        val kill = pid?.let { "tr '\\0' ' ' < /proc/$it/cmdline | grep -q libairid && kill -9 -- -$it; " }.orEmpty()
         su("${kill}ip6tables -w -t mangle -D PREROUTING $RULE")
         proxyPid.delete()
         proxyLog.delete()
@@ -253,7 +282,7 @@ object AppleIdentity {
         searchUntil = 0
         searcher?.interrupt()
         searcher = null
-        searchPid?.let { pid -> Thread { su("grep -q libairid /proc/$pid/cmdline && kill -9 $pid") }.start() }
+        searchPid?.let { pid -> Thread { su("tr '\\0' ' ' < /proc/$pid/cmdline | grep -q libairid && kill -9 $pid") }.start() }
         seen.clear()
         publish()
     }
@@ -341,7 +370,7 @@ object AppleIdentity {
 
     fun cancel(mac: String) {
         val pid = sending.remove(mac) ?: return
-        Thread { su("grep -q libairid /proc/$pid/cmdline && kill -9 $pid") }.start()
+        Thread { su("tr '\\0' ' ' < /proc/$pid/cmdline | grep -q libairid && kill -9 $pid") }.start()
     }
 
     // ---- presence
@@ -382,7 +411,7 @@ object AppleIdentity {
         if (!::app.isInitialized) return
         onKnock = null
         presenceList.delete() // the helper ends by itself within a round once its list is gone
-        presencePid?.let { pid -> Thread { su("grep -q libairid /proc/$pid/cmdline && kill -9 $pid") }.start() }
+        presencePid?.let { pid -> Thread { su("tr '\\0' ' ' < /proc/$pid/cmdline | grep -q libairid && kill -9 $pid") }.start() }
         presencePid = null
     }
 

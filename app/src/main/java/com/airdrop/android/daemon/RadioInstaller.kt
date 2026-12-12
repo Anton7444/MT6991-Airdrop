@@ -364,7 +364,7 @@ object RadioInstaller {
         val lines = mutableListOf(
             "R=/data/media/0; REF=\$R/Download",
             "own=\$(stat -c %u:%g \$REF); mode=\$(stat -c %a \$REF)",
-            "mkd() { [ -d \"\$1\" ] && return 0; mkd \"\${1%/*}\" || return 1; mkdir \"\$1\" && chown \$own \"\$1\" && chmod \$mode \"\$1\"; restorecon \"\$1\" 2>/dev/null; return 0; }",
+            "mkd() { [ -d \"\$1\" ] && return 0; mkd \"\${1%/*}\" || return 1; mkdir \"\$1\" || return 1; chown \$own \"\$1\"; chmod \$mode \"\$1\"; restorecon \"\$1\" 2>/dev/null; return 0; }",
             "mv1() {",
             "  f=\$1; d=\$R/\$2; [ -f \"\$f\" ] || { echo 'MV -'; return; }",
             "  mkd \"\$d\" || { echo 'MV -'; return; }",
@@ -380,19 +380,23 @@ object RadioInstaller {
                 name.isNotEmpty() && name != "." && name != ".."
             lines += if (ok) "mv1 ${q(src + name)} ${q(dir)}" else "echo 'MV -'"
         }
-        val out = su(lines.joinToString("\n"), 30).lines().map { it.trim() }.filter { it.startsWith("MV ") }
+        // Not trimmed at the end: a file name may end in spaces.
+        val out = su(lines.joinToString("\n"), 30).lines().map { it.trimStart().removeSuffix("\r") }.filter { it.startsWith("MV ") }
         return moves.indices.map { i ->
             out.getOrNull(i)?.removePrefix("MV ")?.takeIf { it.startsWith("/data/media/0/") }
                 ?.replaceFirst("/data/media/0/", "/storage/emulated/0/")
         }
     }
 
+    /** [name] as it can be stored for the daemon: no quotes, backslashes or control characters, 63 at most. */
+    fun cleanName(name: String): String = name.replace(Regex("[\\u0000-\\u001f'\"\\\\]"), "").trim().take(63)
+
     /**
      * Sets the name AirDrop shows to others. The daemon reads it from global owly_d_name (the radio package
      * points it there), so the device's own name, used by Bluetooth and the hotspot, stays as it is.
      */
     fun setAirDropName(name: String): Boolean {
-        val n = name.replace(Regex("[\\u0000-\\u001f'\"\\\\]"), "").trim().take(63)
+        val n = cleanName(name)
         if (n.isEmpty()) return false
         val out = su("settings put global owly_d_name '$n' && settings get global owly_d_name", 15)
         return out.lines().any { it.trim() == n }

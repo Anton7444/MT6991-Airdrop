@@ -75,4 +75,18 @@ class RedactJsonTest {
         org.junit.Assert.assertTrue(out, out.contains(".jpg"))
         org.junit.Assert.assertTrue(out, out.contains("iPhone#"))
     }
+
+    @org.junit.Test fun hidesUrlsAndBracketsInsideNames() {
+        val line = """{"ev":"send","url":"https://example.com/private","paths":["/x/Report [final].pdf","/x/b.txt"]}"""
+        val out = Redact.json(line)
+        org.junit.Assert.assertFalse(out, out.contains("example.com"))
+        org.junit.Assert.assertFalse(out, out.contains("Report"))
+        org.junit.Assert.assertFalse(out, out.contains("final"))
+    }
+
+    @org.junit.Test fun hidesShortNonAsciiNames() {
+        val out = Redact.text("from 小明 and Al", listOf("小明", "Al"))
+        org.junit.Assert.assertFalse(out, out.contains("小明"))
+        org.junit.Assert.assertTrue(out, out.contains("Al"))
+    }
 }

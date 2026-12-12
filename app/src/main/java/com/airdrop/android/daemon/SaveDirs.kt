@@ -67,14 +67,16 @@ object SaveDirs {
 
     fun dirFor(ctx: Context, name: String) = if (isMedia(name)) mediaDir(ctx) else otherDir(ctx)
 
-    data class Moved(val name: String, val dir: String, val size: Long, val modified: Long)
+    /** A received file moved out of [STAGING]; [from] is its name there, which differs when it was renamed to fit. */
+    data class Moved(val name: String, val dir: String, val size: Long, val modified: Long, val from: String = name)
 
     @Synchronized
     fun moved(ctx: Context): List<Moved> = runCatching {
         val a = JSONArray(prefs(ctx).getString(MOVED_KEY, "[]"))
         List(a.length()) { i ->
             val o = a.getJSONObject(i)
-            Moved(o.getString("name"), o.getString("dir"), o.optLong("size"), o.optLong("modified"))
+            val name = o.getString("name")
+            Moved(name, o.getString("dir"), o.optLong("size"), o.optLong("modified"), o.optString("from", name).ifEmpty { name })
         }
     }.getOrDefault(emptyList())
 
@@ -84,7 +86,7 @@ object SaveDirs {
         val names = files.map { it.dir + "/" + it.name }.toSet()
         val all = (files + moved(ctx).filterNot { it.dir + "/" + it.name in names }).take(MOVED_MAX)
         val a = JSONArray()
-        all.forEach { a.put(JSONObject().put("name", it.name).put("dir", it.dir).put("size", it.size).put("modified", it.modified)) }
+        all.forEach { a.put(JSONObject().put("name", it.name).put("dir", it.dir).put("size", it.size).put("modified", it.modified).put("from", it.from)) }
         prefs(ctx).edit().putString(MOVED_KEY, a.toString()).apply()
     }
 
@@ -94,7 +96,7 @@ object SaveDirs {
         val keys = gone.map { it.dir + "/" + it.name }.toSet()
         val a = JSONArray()
         moved(ctx).filterNot { it.dir + "/" + it.name in keys }
-            .forEach { a.put(JSONObject().put("name", it.name).put("dir", it.dir).put("size", it.size).put("modified", it.modified)) }
+            .forEach { a.put(JSONObject().put("name", it.name).put("dir", it.dir).put("size", it.size).put("modified", it.modified).put("from", it.from)) }
         prefs(ctx).edit().putString(MOVED_KEY, a.toString()).apply()
     }
 
@@ -107,7 +109,8 @@ object SaveDirs {
         val name = rel.substringAfterLast('/')
         val dir = if (rel.contains('/')) rel.substringBeforeLast('/') else STAGING
         if (dir != STAGING || exact) return "$dir/$name"
-        val m = moved(ctx).firstOrNull { it.name == name }
+        val all = moved(ctx)
+        val m = all.firstOrNull { it.from == name } ?: all.firstOrNull { it.name == name }
         return if (m != null) "${m.dir}/${m.name}" else "$STAGING/$name"
     }
 

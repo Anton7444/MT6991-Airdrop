@@ -139,14 +139,17 @@ object Hub {
     fun shownName(): String = _airDropName.value.ifBlank { systemName() }
 
     fun setAirDropName(name: String) {
-        val n = name.replace(Regex("[\\u0000-\\u001f'\"\\\\]"), "").trim().take(63)
+        val n = RadioInstaller.cleanName(name)
         if (n == _airDropName.value) return
         _airDropName.value = n
         prefs.edit().putString(NAME_KEY, n).apply()
         DiagLog.i(TAG, if (n.isEmpty()) "AirDrop name follows the device name" else "AirDrop name changed")
-        Thread({
-            if (!RadioInstaller.setAirDropName(shownName())) { DiagLog.w(TAG, "could not store the AirDrop name"); return@Thread }
-            if (!_airdrop.value || !_connected.value) return@Thread
+        val round = nameRound.incrementAndGet()
+        // One rename at a time, and only the latest: an older one finishing late must not restart the daemon.
+        nameWorker.execute {
+            if (round != nameRound.get()) return@execute
+            if (!RadioInstaller.setAirDropName(shownName())) { DiagLog.w(TAG, "could not store the AirDrop name"); return@execute }
+            if (!_airdrop.value || !_connected.value) return@execute
             // The daemon may read its name only when a session starts: start a new one, and restart the
             // daemon if even that leaves the old name.
             lastToggleAt = android.os.SystemClock.elapsedRealtime()
@@ -154,13 +157,17 @@ object Hub {
             Thread.sleep(NAME_SETTLE_MS)
             refreshStatus()
             Thread.sleep(1_000)
+            if (round != nameRound.get()) return@execute
             val now = _status.value.name
-            if (now.isNotEmpty() && now != shownName()) {
+            if (now.isNotEmpty() && now != RadioInstaller.cleanName(shownName())) {
                 DiagLog.i(TAG, "the daemon kept its old name; restarting it")
                 RadioInstaller.restartDaemon()
             }
-        }, "airdrop-name").start()
+        }
     }
+
+    private val nameRound = java.util.concurrent.atomic.AtomicInteger()
+    private val nameWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "airdrop-name").apply { isDaemon = true } }
 
     private fun rootSetup() {
         // In this order: the foreground-service type depends on the Bluetooth permission, and a start
@@ -193,7 +200,7 @@ object Hub {
                 syncKeepAlive()
                 checkHealthNow()
             }
-            onDone(err)
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onDone(err) }
         }, "airdrop-uninstall").start()
     }
 
@@ -751,6 +758,8 @@ object Hub {
     @Volatile private var lastModuleState = ""
 
     /** Tells the module what it cannot know itself: the identity's devices and hashes, and who has gone. */
+    fun refreshModuleState() = pushModuleState(force = true)
+
     private fun pushModuleState(force: Boolean = false) {
         if (!::ctx.isInitialized) return
         val known = daemonPeers.mapTo(HashSet()) { it.mac.lowercase() }
@@ -773,7 +782,14 @@ object Hub {
         if (daemonPeers.any { it.mac.equals(mac, ignoreCase = true) }) null
         else AppleIdentity.targets.value.firstOrNull { it.mac == mac }
 
+    /** Screens that want discovery now. A closing share sheet must not stop the main screen's discovery. */
+    private val discoverHolds = ConcurrentHashMap.newKeySet<String>()
+
     fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
+        if (on) discoverHolds.add(wake) else {
+            discoverHolds.remove(wake)
+            if (discoverHolds.isNotEmpty()) { sleepReceiver(wake); return }
+        }
         if (on) AppleIdentity.search() else AppleIdentity.stopSearch()
         if (on) wakeReceiver(wake) else sleepReceiver(wake)
         val now = android.os.SystemClock.elapsedRealtime()
@@ -931,17 +947,25 @@ object Hub {
         val moving = plan.filter { it.second != SaveDirs.STAGING }
         if (moving.isEmpty()) return paths
         val result = RadioInstaller.moveReceived(moving)
-        val newPaths = result.filterNotNull()
+        val done = moving.indices.mapNotNull { i -> result.getOrNull(i)?.let { moving[i].first to it } }
+        val newPaths = done.map { it.second }
         val sizes = RadioInstaller.fileSizes(newPaths.map { it.replaceFirst("/storage/emulated/0/", "/data/media/0/") })
         val now = System.currentTimeMillis()
-        SaveDirs.record(ctx, newPaths.mapIndexed { i, np ->
+        SaveDirs.record(ctx, done.mapIndexed { i, (old, np) ->
             val rel = SaveDirs.relative(np).orEmpty()
-            SaveDirs.Moved(rel.substringAfterLast('/'), rel.substringBeforeLast('/'), sizes.getOrNull(i)?.coerceAtLeast(0) ?: 0, now)
+            SaveDirs.Moved(
+                rel.substringAfterLast('/'), rel.substringBeforeLast('/'), sizes.getOrNull(i)?.coerceAtLeast(0) ?: 0, now,
+                from = old.substringAfterLast('/'),
+            )
         })
         val oldPaths = moving.filterIndexed { i, _ -> result.getOrNull(i) != null }
             .map { "/storage/emulated/0/" + (SaveDirs.relative(it.first) ?: it.first) }
+        // Opening a moved photo goes through MediaStore: wait (briefly) until it knows the new path.
+        val scan = (newPaths + oldPaths).toTypedArray()
+        val scanned = java.util.concurrent.CountDownLatch(scan.size)
         runCatching {
-            android.media.MediaScannerConnection.scanFile(ctx, (newPaths + oldPaths).toTypedArray(), null, null)
+            android.media.MediaScannerConnection.scanFile(ctx, scan, null) { _, _ -> scanned.countDown() }
+            if (!scanned.await(3, java.util.concurrent.TimeUnit.SECONDS)) DiagLog.w(TAG, "media scan still running after 3 s")
         }.onFailure { DiagLog.w(TAG, "media scan failed: $it") }
         val failed = result.count { it == null }
         DiagLog.i(TAG, "moved ${newPaths.size} received file(s) to the chosen folders in ${android.os.SystemClock.elapsedRealtime() - t0} ms" +
@@ -980,6 +1004,17 @@ object Hub {
         dispatchSend(mac, uris, t, watch)
     }
 
+    /** [name], or "name (2).ext" and so on if [used] already has it; records the result in [used]. */
+    internal fun distinctName(used: MutableSet<String>, name: String): String {
+        val stem = name.substringBeforeLast('.', name)
+        val ext = if (name.contains('.') && !name.startsWith('.')) "." + name.substringAfterLast('.') else ""
+        val base = if (ext.isEmpty()) name else stem
+        var candidate = name
+        var n = 2
+        while (!used.add(candidate.lowercase())) candidate = "$base ($n)$ext".also { n++ }
+        return candidate
+    }
+
     private fun dispatchSend(mac: String, uris: List<Uri>, t: String, watch: SendWatch) {
         Thread({
             val box = File(ctx.cacheDir, "outgoing/${UUID.randomUUID()}")
@@ -992,11 +1027,14 @@ object Hub {
                 val directFiles = ArrayList<Pair<String, String>>() // name to root path, for the daemon
                 val files = ArrayList<File>()
                 var copied = 0
+                // An Apple ID send names items by file name, and the receiver drops a second item of the same name.
+                val usedNames = HashSet<String>()
                 uris.forEachIndexed { index, uri ->
                     watch.preparation.checkActive()
                     val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null, watch.preparation.signal)?.use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) else null
                     }.orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "shared-file" }
+                        .let { if (watch.identity != null) distinctName(usedNames, it) else it }
                     val dir = File(box, index.toString()).apply { mkdirs() }
                     val file = File(dir, name)
                     val source = direct[index]
@@ -1020,7 +1058,7 @@ object Hub {
                         val items = files.map { it.path }.toMutableList()
                         if (t.isNotEmpty()) {
                             if (items.isEmpty() && isWebUrl(t)) items.add(t)
-                            else items.add(File(box.apply { mkdirs() }, "text.txt").apply { writeText(t) }.path)
+                            else items.add(File(box.apply { mkdirs() }, distinctName(usedNames, "text.txt")).apply { writeText(t) }.path)
                         }
                         synchronized(this@Hub) {
                             if (sendWatches[mac] !== watch) return@Thread
@@ -1261,8 +1299,13 @@ object Hub {
     private const val DISCONNECT_GRACE_MS = 1_500L
 
     /** Asks again for nearby devices while a screen is showing them; a single request can go stale. */
-    fun refreshDiscovery() {
-        if (_discovering.value) askDiscover(true)
+    /** Back in the foreground: discovery restarts, or starts if [wanted] and something else stopped it meanwhile. */
+    fun refreshDiscovery(wanted: Boolean = false) {
+        if (_discovering.value) {
+            AppleIdentity.search()
+            wakeReceiver(WAKE_DISCOVER)
+            askDiscover(true)
+        } else if (wanted) discover(true)
     }
 
     private val stats = TransferStats { DiagLog.i(TAG, it) }
@@ -1341,12 +1384,17 @@ object Hub {
             }
             is Event.Transfer -> synchronized(this) {
                 if (sendWatches[e.out.mac]?.identity != null) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                // A send started from the system share sheet has no watch here. Once the last round is
+                // well over, its "asking" is a new round, not a late copy of the old one.
+                val freshRound = !sendWatches.containsKey(e.out.mac) && e.out.state == SendState.Asking &&
+                    now - (cancelledAt[e.out.mac] ?: 0L) >= 4_000L && now - (sendEndedAt[e.out.mac] ?: 0L) >= 4_000L
+                if (freshRound) cancelledAt.remove(e.out.mac)
                 if (cancelledAt.containsKey(e.out.mac) && !sendWatches.containsKey(e.out.mac)) return
                 if (sendWatches[e.out.mac]?.preparation?.dispatchedAt == null && sendWatches.containsKey(e.out.mac)) return
                 val before = _outgoing.value[e.out.mac]
                 if (before?.state == SendState.Sending && e.out.state == SendState.Asking) return
-                if (before != null && !before.active && e.out.state == SendState.Asking) return
-                val now = android.os.SystemClock.elapsedRealtime()
+                if (!freshRound && before != null && !before.active && e.out.state == SendState.Asking) return
                 if (e.out.active && now - (cancelledAt[e.out.mac] ?: 0L) < 4_000L) return
                 var out = e.out
                 if (out.state == SendState.Sending) {

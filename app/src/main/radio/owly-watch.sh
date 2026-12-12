@@ -65,7 +65,7 @@ preferred_channel() {
     frequency=$(wifi_freq)
     case "$frequency" in
         5745) echo 149 ;;
-        5[0-9][0-9][0-9]) echo 6 ;;
+        5[0-8][0-9][0-9]) echo 6 ;;
         2[0-9][0-9][0-9]) echo 149 ;;
         "")
             if [ "$(settings get global wifi_on 2>/dev/null)" = 1 ]; then
@@ -480,7 +480,8 @@ while true; do
 
     coex=off
     [ -f "$S/coex-on" ] && coex=on
-    if [ "$coex" != "${last_coex:-}" ]; then
+    # A change made during a transfer waits for it to end: restarting now would cut it off.
+    if [ "$coex" != "${last_coex:-}" ] && ! airdrop_connection_open; then
         last_coex=$coex
         between_rounds=0
         rm -f "$MARK"

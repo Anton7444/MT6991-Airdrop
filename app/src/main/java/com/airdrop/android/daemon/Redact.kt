@@ -33,8 +33,8 @@ object Redact {
         return "file#" + token(name) + if (ext.isNotEmpty()) ".$ext" else ""
     }
 
-    private val JSON_ONE = Regex("\"(name|from|path|file|title|text)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
-    private val JSON_MANY = Regex("\"(paths|names|files|urls)\"\\s*:\\s*\\[([^\\]]*)\\]")
+    private val JSON_ONE = Regex("\"(name|from|path|file|title|text|url)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+    private val JSON_MANY = Regex("\"(paths|names|files|urls)\"\\s*:\\s*\\[((?:\"(?:[^\"\\\\]|\\\\.)*\"|[\\s,])*)\\]")
     private val JSON_STRING = Regex("\"((?:[^\"\\\\]|\\\\.)*)\"")
 
     /**
@@ -59,7 +59,7 @@ object Redact {
     /** Replaces MACs, AWDL addresses, emails, phone numbers and every name in [names] in [text]. */
     fun text(text: String, names: Collection<String> = emptyList()): String {
         var out = text
-        for (n in names.filter { it.length >= 3 }.sortedByDescending { it.length }) out = out.replace(n, name(n))
+        for (n in names.filter { it.length >= 3 || (it.length == 2 && it.any { c -> c.code > 127 }) }.sortedByDescending { it.length }) out = out.replace(n, name(n))
         out = EMAIL.replace(out) { "<email>" }
         out = LINK_LOCAL.replace(out) { "fe80::#" + token(it.value.substringBefore('%')) }
         out = MAC.replace(out) { mac(it.groupValues[1]) }
