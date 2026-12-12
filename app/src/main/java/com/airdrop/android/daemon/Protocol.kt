@@ -209,3 +209,6 @@ object Ipc {
     const val EXTRA_NAME = "name"
     const val EXTRA_JSON = "json"
 }
+
+/** A file name that is safe to create: not blank, ".", or "..", which would name a folder instead. */
+fun safeName(name: String): String = name.trim().let { if (it.isEmpty() || it == "." || it == "..") "shared-file" else name }

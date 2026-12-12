@@ -58,7 +58,7 @@ object Island {
                     val t = SendTrack("airdrop-send-${o.mac}-${System.currentTimeMillis()}")
                     sendTracks[o.mac] = t
                     c.begin(app, t.task, peerNames[o.mac] ?: o.mac, 1)
-                    module.log(android.util.Log.INFO, Module.TAG, "send card up for ${o.mac}", null)
+                    module.log(android.util.Log.INFO, Module.TAG, "send card up for ${com.airdrop.android.daemon.Redact.mac(o.mac)}", null)
                 } else if (o.state == SendState.Sending && o.total > 0) {
                     val pct = (o.sent * 100 / o.total).toInt().coerceIn(0, 100)
                     if (pct != track.lastPct) { track.lastPct = pct; c.progress(app, track.task, pct) }
@@ -145,7 +145,14 @@ object Island {
      * about 4 MB/s on 2.4 GHz against several times that on 149, smaller sends finish sooner without it, size
      * unknown counts as large), and when nothing is downloading over Wi-Fi, which the pause would cut off.
      */
-    fun stepAsideIfWorth(totalBytes: Long, cancelled: () -> Boolean = { false }) {
+    /** The app's sends and the share panel's run on different threads; one switch at a time. */
+    private val stepAsideLock = Any()
+
+    fun stepAsideIfWorth(totalBytes: Long, cancelled: () -> Boolean = { false }) = synchronized(stepAsideLock) {
+        stepAside(totalBytes, cancelled)
+    }
+
+    private fun stepAside(totalBytes: Long, cancelled: () -> Boolean) {
         if (!yieldSends || !coexWantedNow || !yieldHelps()) return
         val mb = if (totalBytes >= 0) "${totalBytes / 1_000_000} MB" else "size unknown"
         if (totalBytes in 0 until FAST_SEND_MIN_BYTES) {
@@ -269,6 +276,8 @@ object Island {
     }
 
     @Volatile private var wantDiscover = false
+    /** Whether the app's screens want the daemon discovering; the share panel must not stop it under them. */
+    val appWantsDiscovery get() = wantDiscover
     private val native = NativeReceive()
     internal fun nativeReceiving() = native.active(SystemClock.elapsedRealtime())
 
@@ -538,12 +547,16 @@ object Island {
                         val on = i.getBooleanExtra("on", false)
                         module.log(android.util.Log.INFO, Module.TAG, "app asked to discover=$on", null)
                         wantDiscover = on
-                        if (!on || !nativeReceiving()) client.send(Cmd.discover(on), ttlMs = 15_000L)
+                        // The open share panel still needs the daemon's discovery.
+                        if (!on && SharePanel.isScanning) Unit
+                        else if (!on || !nativeReceiving()) client.send(Cmd.discover(on), ttlMs = 15_000L)
                     }
                     "cancel" -> i.getStringExtra("mac")?.let {
                         cancelledAt[it] = System.currentTimeMillis()
                         preparing.remove(it)?.cancel()
                         client.send(Cmd.cancel(it))
+                        // Sent but not yet reported: nothing else would put coexistence back before the fallback.
+                        abandonStepAside()
                     }
                     "policy" -> setYield(i.getBooleanExtra("yield", true))
                     "send" -> handleSend(i)
@@ -582,7 +595,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix19-stable"
+    private const val BUILD = "fix20-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -701,7 +714,7 @@ object Island {
                 return@execute
             }
             dispatchSend(mac, paths, urls, totalBytes = i.getLongExtra("total_bytes", -1L), asked = asked) {
-                module.log(android.util.Log.WARN, Module.TAG, "send to $mac never reached the daemon", null)
+                module.log(android.util.Log.WARN, Module.TAG, "send to ${com.airdrop.android.daemon.Redact.mac(mac)} never reached the daemon", null)
                 failSend(mac, "The AirDrop service is not responding")
             }
         }
@@ -726,7 +739,7 @@ object Island {
 
     /** Distinct names inside one send: the daemon refuses two items with the same name. */
     internal fun uniqueName(used: MutableSet<String>, name: String): String {
-        val clean = name.replace('/', '_').ifBlank { "shared-file" }
+        val clean = com.airdrop.android.daemon.safeName(name.replace('/', '_'))
         var candidate = clean; var n = 1
         val stem = clean.substringBeforeLast('.', clean)
         val ext = clean.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
@@ -734,7 +747,8 @@ object Island {
         return candidate
     }
 
-    internal fun uniqueFile(dir: File, name: String): File {
+    internal fun uniqueFile(dir: File, rawName: String): File {
+        val name = com.airdrop.android.daemon.safeName(rawName.replace('/', '_'))
         var f = File(dir, name); var n = 1
         val stem = name.substringBeforeLast('.', name)
         val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
@@ -1096,12 +1110,13 @@ object Island {
                 }
                 is Event.UrlsReceived -> {
                     keepUntil = 0
+                    if (current == e.id) current = -1
                     live.remove(e.id) ?: return
                     val c = card
                     if (c != null) c.done(app) else show(stateIntent(S_DONE).putExtra("key_mime_type", "http/*"))
                 }
-                is Event.Withdrawn -> { keepUntil = 0; if (live.remove(e.id) != null) { val c = card; if (c != null) c.senderCancelled(app) else show(stateIntent(S_CANCELLED)) } }
-                is Event.Failed -> { keepUntil = 0; if (live.remove(e.id) != null) { val c = card; if (c != null) c.failed(app) else show(stateIntent(S_FAILED)) } }
+                is Event.Withdrawn -> { keepUntil = 0; if (current == e.id) current = -1; if (live.remove(e.id) != null) { val c = card; if (c != null) c.senderCancelled(app) else show(stateIntent(S_CANCELLED)) } }
+                is Event.Failed -> { keepUntil = 0; if (current == e.id) current = -1; if (live.remove(e.id) != null) { val c = card; if (c != null) c.failed(app) else show(stateIntent(S_FAILED)) } }
                 is Event.Transfer -> {
                     keepSession(TRANSFER_HOLD_MS)
                     runCatching { onSendEvent(e.out) }.onFailure { module.log(android.util.Log.WARN, Module.TAG, "send card update failed", it) }
@@ -1109,7 +1124,7 @@ object Island {
                     val nowLog = System.currentTimeMillis()
                     if (e.out.state != SendState.Sending || nowLog - lastOutgoingLog > 2_000L) {
                         lastOutgoingLog = nowLog
-                        module.log(android.util.Log.INFO, Module.TAG, "outgoing ${e.out.state} ${e.out.sent}/${e.out.total} to ${e.out.mac}${e.out.error.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""}", null)
+                        module.log(android.util.Log.INFO, Module.TAG, "outgoing ${e.out.state} ${e.out.sent}/${e.out.total} to ${com.airdrop.android.daemon.Redact.mac(e.out.mac)}${e.out.error.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""}", null)
                     }
                 }
                 is Event.Peers -> {

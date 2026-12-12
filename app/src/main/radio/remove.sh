@@ -28,6 +28,17 @@ for pid in $pids; do
         sleep 1; tries=$((tries + 1))
     done
 done
+# The app's Apple ID proxy and its redirect: they belong to the app, not this directory.
+for proc in /proc/[0-9]*/cmdline; do
+    args=$(tr '\000' ' ' < "$proc" 2>/dev/null)
+    case "$args" in
+        *libairid.so\ proxy*) pid=${proc#/proc/}; pid=${pid%/cmdline}; [ "$pid" = "$$" ] || kill -9 "$pid" 2>/dev/null ;;
+    esac
+done
+n=0
+while [ "$n" -lt 5 ] && ip6tables -w -t mangle -D PREROUTING -i awdl0 -p tcp --dport 8770 -j TPROXY --on-port 8780 2>/dev/null; do
+    n=$((n + 1))
+done
 if [ -f "$D/bin/stack.sh" ]; then
     sh "$D/bin/stack.sh" down || { echo 'Radio did not stop; installation retained'; exit 1; }
 fi

@@ -607,7 +607,7 @@ object Hub {
     }
 
     @Synchronized private fun failSend(mac: String, why: String) {
-        DiagLog.w(TAG, "send to $mac failed: $why")
+        DiagLog.w(TAG, "send to ${Redact.mac(mac)} failed: $why")
         cancelledAt[mac] = android.os.SystemClock.elapsedRealtime()
         cancelWork(mac)
         BleWakeAdvertiser.stop(wakeFor(mac))
@@ -640,7 +640,7 @@ object Hub {
         lastToggleAt = android.os.SystemClock.elapsedRealtime()
         _airdrop.value = on
         prefs.edit().putBoolean(AIRDROP_KEY, on).apply()
-        if (!on) discover(false)
+        if (!on) stopDiscovery()
         Thread({
             if (on) {
                 // A forced restart always takes the slow (heavy) rebuild, about 30 s. A healthy stack comes up
@@ -780,17 +780,25 @@ object Hub {
 
     private fun identityTarget(mac: String) =
         if (daemonPeers.any { it.mac.equals(mac, ignoreCase = true) }) null
-        else AppleIdentity.targets.value.firstOrNull { it.mac == mac }
+        else AppleIdentity.targets.value.firstOrNull { it.mac.equals(mac, ignoreCase = true) }
 
     /** Screens that want discovery now. A closing share sheet must not stop the main screen's discovery. */
     private val discoverHolds = ConcurrentHashMap.newKeySet<String>()
+
+    /** AirDrop is off: discovery stops for every screen that held it. */
+    private fun stopDiscovery() {
+        discoverHolds.toList().forEach { sleepReceiver(it) }
+        discoverHolds.clear()
+        discover(false)
+    }
 
     fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
         if (on) discoverHolds.add(wake) else {
             discoverHolds.remove(wake)
             if (discoverHolds.isNotEmpty()) { sleepReceiver(wake); return }
         }
-        if (on) AppleIdentity.search() else AppleIdentity.stopSearch()
+        // The system share panel keeps its own Apple ID search while it is open.
+        if (on) AppleIdentity.search() else if (!panelSearching) AppleIdentity.stopSearch()
         if (on) wakeReceiver(wake) else sleepReceiver(wake)
         val now = android.os.SystemClock.elapsedRealtime()
         if (on == lastDiscoverOn && now - lastDiscoverAt < DISCOVER_GAP_MS) return
@@ -984,11 +992,17 @@ object Hub {
 
     fun dismiss(id: Long) = _incoming.update { l -> l.filterNot { it.id == id } }
 
-    @Synchronized fun send(mac: String, uris: List<Uri>, text: String?) {
-        if (_outgoing.value[mac]?.active == true) return
+    /**
+     * [onPrepared] runs on the main thread once the shared files have been read (or reading failed): a share
+     * sheet must stay open until then, since its read grant on the files may end with it.
+     */
+    @Synchronized fun send(mac: String, uris: List<Uri>, text: String?, onPrepared: (() -> Unit)? = null) {
+        val ready = java.util.concurrent.atomic.AtomicBoolean()
+        val prepared = { if (ready.compareAndSet(false, true) && onPrepared != null) mainHandler.post(onPrepared) }
+        if (_outgoing.value[mac]?.active == true) { prepared(); return }
         cancelledAt.remove(mac)
         val t = text?.trim().orEmpty()
-        if (uris.isEmpty() && t.isEmpty()) return
+        if (uris.isEmpty() && t.isEmpty()) { prepared(); return }
         _sent.update {
             it + (mac to SentItem(
                 names = uris.map { u -> u.lastPathSegment?.substringAfterLast('/').orEmpty() }.filter { n -> n.isNotEmpty() },
@@ -1001,8 +1015,10 @@ object Hub {
         wakeReceiver(wakeFor(mac))
         val watch = SendWatch(android.os.SystemClock.elapsedRealtime(), identity = identityTarget(mac))
         sendWatches[mac] = watch
-        dispatchSend(mac, uris, t, watch)
+        dispatchSend(mac, uris, t, watch, prepared)
     }
+
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     /** [name], or "name (2).ext" and so on if [used] already has it; records the result in [used]. */
     internal fun distinctName(used: MutableSet<String>, name: String): String {
@@ -1015,7 +1031,7 @@ object Hub {
         return candidate
     }
 
-    private fun dispatchSend(mac: String, uris: List<Uri>, t: String, watch: SendWatch) {
+    private fun dispatchSend(mac: String, uris: List<Uri>, t: String, watch: SendWatch, prepared: () -> Unit = {}) {
         Thread({
             val box = File(ctx.cacheDir, "outgoing/${UUID.randomUUID()}")
             try {
@@ -1033,7 +1049,7 @@ object Hub {
                     watch.preparation.checkActive()
                     val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null, watch.preparation.signal)?.use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) else null
-                    }.orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "shared-file" }
+                    }.orEmpty().substringAfterLast('/').substringAfterLast('\\').let { safeName(it) }
                         .let { if (watch.identity != null) distinctName(usedNames, it) else it }
                     val dir = File(box, index.toString()).apply { mkdirs() }
                     val file = File(dir, name)
@@ -1054,6 +1070,7 @@ object Hub {
                     "(${uris.size - copied} sent in place, $copied copied)" +
                     if (watch.identity != null) " with the Apple ID" else "")
                 if (watch.identity != null) {
+                    prepared()
                     try {
                         val items = files.map { it.path }.toMutableList()
                         if (t.isNotEmpty()) {
@@ -1085,6 +1102,7 @@ object Hub {
                     }.getOrDefault(-1L)
                     if (acc < 0 || size < 0) -1L else acc + size
                 }
+                prepared()
                 val i = Intent().putExtra("cmd", "send").putExtra("mac", mac).putExtra("text", t).putExtra("total_bytes", total)
                 if (directFiles.isNotEmpty()) {
                     i.putStringArrayListExtra("direct_names", ArrayList(directFiles.map { it.first }))
@@ -1121,6 +1139,8 @@ object Hub {
                         sleepReceiver(wakeFor(mac))
                     }
                 }
+            } finally {
+                prepared()
             }
         }, "airdrop-prepare-send").start()
     }
@@ -1353,7 +1373,7 @@ object Hub {
                 DiagLog.i(TAG, "sharing was turned off in the system; the switch follows it")
                 _airdrop.value = false
                 prefs.edit().putBoolean(AIRDROP_KEY, false).apply()
-                discover(false)
+                stopDiscovery()
             }
             ShareMode.Action.Restore -> {
                 modeOddSince = 0L

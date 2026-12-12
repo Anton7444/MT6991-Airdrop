@@ -334,7 +334,9 @@ object RadioInstaller {
 
     fun viewAsRoot(uri: String, mime: String): Boolean {
         val quoted = uri.replace("'", "'\\''")
-        val out = su("am start -a android.intent.action.VIEW -d '$quoted' -t '$mime'", 20)
+        // The type may come from another app's provider: only a plain type/subtype goes into the shell.
+        val type = mime.takeIf { it.matches(Regex("[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_*-]+")) } ?: "*/*"
+        val out = su("am start -a android.intent.action.VIEW -d '$quoted' -t '$type'", 20)
         DiagLog.i(TAG, "opening as root ($mime) -> ${if (out.contains("Starting:")) "started" else out.trim().lines().firstOrNull().orEmpty().take(60)}")
         return out.contains("Starting:")
     }

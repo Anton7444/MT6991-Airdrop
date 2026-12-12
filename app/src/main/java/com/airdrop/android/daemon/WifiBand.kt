@@ -7,7 +7,9 @@ object WifiBand {
         mhz == 2484 -> 14
         mhz in 2412..2472 -> (mhz - 2407) / 5
         mhz in 5000..5899 -> (mhz - 5000) / 5
-        mhz in 5925..7125 -> (mhz - 5950) / 5
+        // 6 GHz: channel 2 sits below channel 1 (5955 MHz) on its own.
+        mhz == 5935 -> 2
+        mhz in 5955..7125 -> (mhz - 5950) / 5
         else -> 0
     }
 

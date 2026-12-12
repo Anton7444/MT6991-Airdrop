@@ -312,7 +312,7 @@ stop_owly() {
 }
 
 airdrop_connection_open() {
-    connections=$(ss -tn 2>/dev/null) || return 0
+    connections=$(ss -tn state established 2>/dev/null) || return 0
     printf '%s\n' "$connections" | grep -qE '%awdl0|:877[01]([[:space:]]|$)'
 }
 

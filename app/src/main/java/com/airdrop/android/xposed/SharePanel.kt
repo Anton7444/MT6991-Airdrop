@@ -50,7 +50,8 @@ object SharePanel {
     private val preparing = HashMap<String, SendPreparation>() // main thread only
     private val adapters = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     @Volatile private var ready = false
-    private var scanning = false
+    @Volatile private var scanning = false
+    val isScanning get() = scanning
 
     // main thread only
     private var daemonList: List<com.airdrop.android.daemon.Peer> = emptyList()
@@ -58,6 +59,8 @@ object SharePanel {
     private var absent: Set<String> = emptySet()
     /** Devices only the app's Apple ID search sees: sends to them go through the app, not the daemon. */
     private val identityKeys = HashSet<String>()
+    /** Sends going through the app's Apple ID, decided when each started (main thread only). */
+    private val identitySends = HashSet<String>()
 
     /** From the app: the Contacts Only devices its identity found, and the devices that no longer answer. */
     fun setIdentity(peers: List<Pair<String, String>>, gone: Set<String>) {
@@ -241,7 +244,8 @@ object SharePanel {
     private fun stopScan() {
         scanning = false
         main.removeCallbacks(renewScan)
-        client.send(Cmd.discover(false))
+        // The app's own screen may still be discovering on the same daemon.
+        if (!Island.appWantsDiscovery) client.send(Cmd.discover(false))
         runCatching { Island.relaySearch(false) }
         if (outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
     }
@@ -256,7 +260,9 @@ object SharePanel {
     }
 
     private fun failAll(why: String) {
+        // An Apple ID send runs in the app, not the daemon: a daemon restart does not end it.
         for (key in outgoing.keys.toList()) {
+            if (key in identitySends) continue
             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
             preparing.remove(key)?.cancel()
             show(key, "TRANSIT_FAILED", why, 0)
@@ -308,6 +314,7 @@ object SharePanel {
                         val sig = "${event.out.state}:$pct"
                         if (lastSig[key] != sig) { lastSig[key] = sig; show(key, name, phase, pct) }
                         if (!event.out.active) {
+                            identitySends.remove(key)
                             preparing.remove(key)?.cancel()
                             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
                             if (!scanning && outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
@@ -327,10 +334,11 @@ object SharePanel {
     }
     private fun cancel(key: String) {
         if (!preparing.containsKey(key)) {
-            if (key in identityKeys) Island.relayToApp(org.json.JSONObject().put("ev", "identity_cancel").put("mac", key.removePrefix(PREFIX)).toString())
+            if (key in identitySends) Island.relayToApp(org.json.JSONObject().put("ev", "identity_cancel").put("mac", key.removePrefix(PREFIX)).toString())
             else client.send(Cmd.cancel(key.removePrefix(PREFIX)), ttlMs = 0)
         }
         if (outgoing.containsKey(key)) {
+            identitySends.remove(key)
             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
             preparing.remove(key)?.cancel()
             Island.cancelSendCard(key.removePrefix(PREFIX))
@@ -345,6 +353,9 @@ object SharePanel {
         if (outgoing.containsKey(key)) return cancel(key)
         val task = SendPreparation()
         preparing[key] = task
+        // Read here, on the main thread that rebuilds it; the worker below must not touch the set.
+        val viaIdentity = key in identityKeys
+        if (viaIdentity) identitySends += key else identitySends -= key
         val box = File(app.cacheDir, "owly-send/${UUID.randomUUID()}")
         outgoing[key] = box; BleWakeAdvertiser.start("panel", 300_000); show(key, "TRANSIT_WAIT", "Preparing", 0)
         files.execute {
@@ -393,7 +404,7 @@ object SharePanel {
                 check(paths.isNotEmpty() || urls.isNotEmpty()) { "Nothing shared" }
                 val command = Cmd.send(key.removePrefix(PREFIX), paths, urls)
                 // With faster sends on, a large send moves to 5 GHz first (blocks this worker, not the UI).
-                if (key !in identityKeys && paths.isNotEmpty()) {
+                if (!viaIdentity && paths.isNotEmpty()) {
                     task.checkActive()
                     Island.stepAsideIfWorth(totalBytes) { task.cancelled }
                     if (task.cancelled) Island.abandonStepAside()
@@ -402,7 +413,7 @@ object SharePanel {
                 main.post {
                     if (preparing[key] !== task || outgoing[key] != box) { Island.abandonStepAside(); return@post }
                     preparing.remove(key)
-                    if (key in identityKeys) {
+                    if (viaIdentity) {
                         // A Contacts Only device: the app sends with the Apple ID and reports back as events.
                         Island.relayToApp(
                             org.json.JSONObject().put("ev", "identity_send").put("mac", key.removePrefix(PREFIX))
@@ -442,6 +453,7 @@ object SharePanel {
 
     private fun failed(key: String, box: File, reason: String) {
         if (outgoing[key] != box) return
+        identitySends.remove(key)
         preparing.remove(key)?.cancel()
         outgoing.remove(key)
         files.execute { box.deleteRecursively() }

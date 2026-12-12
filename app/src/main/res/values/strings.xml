@@ -22,6 +22,7 @@
 
     <string name="look_again">Search again</string>
     <string name="searching">Looking for Apple devices…</string>
+    <string name="share_preparing">Getting the files ready…</string>
     <string name="nearby_empty">No devices nearby</string>
     <string name="apple_device">Apple device</string>
     <string name="send">Send</string>

@@ -74,7 +74,13 @@ object AppleIdentity {
 
     private fun reload(readHashes: Boolean = true) {
         val imported = File(dir, "key.pk8.der").exists()
+        val before = bleHashes
         bleHashes = if (imported && readHashes) readBleHashes() else null
+        // Imported or cleared: an advertisement already on the air carries the old hashes.
+        if (bleHashes != before) {
+            com.airdrop.android.ble.BleWakeAdvertiser.refresh("contact hashes changed")
+            Hub.refreshModuleState()
+        }
         _state.value = State(
             imported = imported,
             notAfter = prefs.getLong("not_after", 0),
@@ -413,6 +419,8 @@ object AppleIdentity {
         presenceList.delete() // the helper ends by itself within a round once its list is gone
         presencePid?.let { pid -> Thread { su("tr '\\0' ' ' < /proc/$pid/cmdline | grep -q libairid && kill -9 $pid") }.start() }
         presencePid = null
+        // Reopening within the start guard must start it again, not be taken for a start in progress.
+        presenceStartedAt = 0L
     }
 
     // ---- processes

@@ -31,7 +31,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,7 +45,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.airdrop.android.daemon.Hub
 import com.airdrop.android.ui.DeviceAvatar
 import com.airdrop.android.ui.AirDropTheme
-import kotlinx.coroutines.launch
 
 class ShareTargetActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
@@ -58,9 +59,9 @@ class ShareTargetActivity : ComponentActivity() {
             AirDropTheme {
                 val peers by Hub.peers.collectAsStateWithLifecycle()
                 val connected by Hub.connected.collectAsStateWithLifecycle()
-                val scope = rememberCoroutineScope()
+                var preparing by remember { mutableStateOf(false) }
                 ModalBottomSheet(
-                    onDismissRequest = { finish() },
+                    onDismissRequest = { if (!preparing) finish() },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
@@ -73,6 +74,16 @@ class ShareTargetActivity : ComponentActivity() {
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
                         )
                         Spacer(Modifier.height(8.dp))
+                        if (preparing) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(strokeWidth = 3.dp, modifier = Modifier.size(22.dp))
+                                Text(stringResource(R.string.share_preparing), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                         when {
                             !connected -> {
                                 Surface(
@@ -106,7 +117,11 @@ class ShareTargetActivity : ComponentActivity() {
                                     )
                                 }
                                 ListItem(
-                                    modifier = Modifier.clickable { scope.launch { Hub.send(p.mac, uris, text); finish() } },
+                                    // Stays open until the files are read: the read grant may end with this screen.
+                                    modifier = Modifier.clickable(enabled = !preparing) {
+                                        preparing = true
+                                        Hub.send(p.mac, uris, text) { finish() }
+                                    },
                                     leadingContent = { DeviceAvatar(p.model, p.mac) },
                                     headlineContent = {
                                         Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)

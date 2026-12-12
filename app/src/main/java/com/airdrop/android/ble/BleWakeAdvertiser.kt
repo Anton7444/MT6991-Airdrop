@@ -217,6 +217,12 @@ object BleWakeAdvertiser {
         val cb = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
                 onThread {
+                    if (callback !== this) {
+                        // A start that was stopped or replaced before it answered: take it down, change nothing.
+                        DiagLog.i(TAG, "$MARK late start answer for a replaced advertisement; stopping it")
+                        runCatching { adv.stopAdvertising(this) }
+                        return@onThread
+                    }
                     running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
                     DiagLog.i(
                         TAG,
@@ -232,6 +238,7 @@ object BleWakeAdvertiser {
                 onThread {
                     when (errorCode) {
                         AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> {
+                            if (callback !== this) return@onThread
                             running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
                             DiagLog.w(TAG, "$MARK start answered ALREADY_STARTED; advertisement is up, keeping ${holds.size} hold(s)")
                             armSweep()
@@ -344,8 +351,7 @@ object BleWakeAdvertiser {
 
     private fun onThread(block: () -> Unit) {
         val task = Runnable { runCatching(block).onFailure { DiagLog.w(TAG, "$MARK advertising task failed: $it") } }
-        // The thread may have just been retired as idle; the task then goes to a new one instead of being lost.
-        if (!handler().post(task)) handler().post(task)
+        handler().post(task)
     }
 
     @Synchronized private fun handler(): Handler {
@@ -379,14 +385,8 @@ object BleWakeAdvertiser {
 
     private fun scheduleIdle() {
         if (holds.isNotEmpty() || running) { armSweep(); return }
-        val h: Handler
-        val t: HandlerThread?
-        synchronized(this) {
-            h = handler ?: return
-            t = thread
-            handler = null; thread = null
-        }
-        h.removeCallbacks(sweep)
-        h.postAtFrontOfQueue { runCatching { t?.quitSafely() } }
+        // The thread stays: retiring it raced with tasks handed to it at that moment (they ran on a dying
+        // thread, or their sweep went unscheduled). An idle looper costs nothing.
+        handler?.removeCallbacks(sweep)
     }
 }

@@ -46,6 +46,9 @@ class WifiBandTest {
     @Test fun channels() {
         assertEquals(6, WifiBand.channelOf(2437))
         assertEquals(36, WifiBand.channelOf(5180))
+        assertEquals(2, WifiBand.channelOf(5935))
+        assertEquals(1, WifiBand.channelOf(5955))
+        assertEquals(0, WifiBand.channelOf(5940))
         assertEquals(149, WifiBand.channelOf(5745))
         assertEquals(0, WifiBand.channelOf(0))
     }

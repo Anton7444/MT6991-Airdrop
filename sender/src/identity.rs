@@ -188,15 +188,20 @@ pub fn load(dir: &Path) -> Res<(Identity, Vec<u8>)> {
 }
 
 /// SHA-256 values in the `<array>` that follows `<key>name</key>`, as hex.
+/// What follows `<key>{name}</key>`, from its value's opening tag on; None if the key is absent.
+fn value_after<'a>(blob: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!("<key>{name}</key>");
+    let at = blob.find(&key)? + key.len();
+    Some(blob[at..].trim_start())
+}
+
 fn hash_array(blob: &str, name: &str) -> Vec<String> {
-    let Some(at) = blob.find(&format!("<key>{name}</key>")) else { return Vec::new() };
-    let rest = &blob[at..];
-    let (Some(start), Some(end)) = (rest.find("<array>"), rest.find("</array>")) else { return Vec::new() };
-    if end < start {
-        return Vec::new();
-    }
+    // The value must be the very next element: an empty `<array/>` must not borrow the next key's array.
+    let Some(rest) = value_after(blob, name) else { return Vec::new() };
+    let Some(body) = rest.strip_prefix("<array>") else { return Vec::new() };
+    let Some(end) = body.find("</array>") else { return Vec::new() };
     let mut out = Vec::new();
-    for item in rest[start + 7..end].split("</").filter_map(|s| s.rsplit_once('>')) {
+    for item in body[..end].split("</").filter_map(|s| s.rsplit_once('>')) {
         let text: String = item.1.chars().filter(|c| !c.is_whitespace()).collect();
         if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
             out.push(text.to_ascii_lowercase());
@@ -226,9 +231,28 @@ pub fn ble_hashes(record: &[u8]) -> String {
 /// The account identifier in a record, the same on all of one Apple ID's devices.
 pub fn alt_dsid(record: &[u8]) -> Option<String> {
     let text: String = record.iter().map(|&b| b as char).collect();
-    let rest = &text[text.find("<key>altDsID</key>")?..];
-    let start = rest.find("<string>")? + 8;
-    let end = rest.find("</string>")?;
-    let value = rest.get(start..end)?.trim();
+    let body = value_after(&text, "altDsID")?.strip_prefix("<string>")?;
+    let value = body.get(..body.find("</string>")?)?.trim();
     (!value.is_empty()).then(|| value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_array_does_not_take_the_next_one() {
+        let h = "ab".repeat(32);
+        let blob = format!(
+            "<key>ValidatedEmailHashes</key><array/><key>ValidatedPhoneHashes</key><array><string>{h}</string></array>"
+        );
+        assert!(hash_array(&blob, "ValidatedEmailHashes").is_empty());
+        assert_eq!(hash_array(&blob, "ValidatedPhoneHashes"), vec![h]);
+    }
+
+    #[test]
+    fn alt_dsid_needs_its_own_string() {
+        assert_eq!(alt_dsid(b"<key>altDsID</key>\n  <string> 001 </string>"), Some("001".into()));
+        assert_eq!(alt_dsid(b"<key>altDsID</key><string/><key>x</key><string>other</string>"), None);
+    }
 }

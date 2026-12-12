@@ -22,6 +22,7 @@
 
     <string name="look_again">重新搜索</string>
     <string name="searching">正在查找 Apple 设备…</string>
+    <string name="share_preparing">正在准备文件…</string>
     <string name="nearby_empty">附近没有设备</string>
     <string name="apple_device">Apple 设备</string>
     <string name="send">发送</string>

@@ -32,26 +32,36 @@ object Received {
         .putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri(dir))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    fun openFolder(ctx: Context, background: Boolean = false, dir: String = mainFolder(ctx)) {
-        if (background && RadioInstaller.showFolderAsRoot(dir)) return
-        if (launch(ctx, folderIntent(ctx, dir))) return
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "airdrop-open").apply { isDaemon = true } }
+
+    /** Root shells and media-library copies take seconds: never on the main thread. */
+    private fun offMain(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) worker.execute(block) else block()
+    }
+
+    fun openFolder(ctx: Context, background: Boolean = false, dir: String = mainFolder(ctx)): Unit = offMain {
+        if (background && RadioInstaller.showFolderAsRoot(dir)) return@offMain
+        if (launch(ctx, folderIntent(ctx, dir))) return@offMain
         val implicit = Intent(Intent.ACTION_VIEW)
             .setDataAndType(docUri(dir), DocumentsContract.Document.MIME_TYPE_DIR)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (launch(ctx, implicit)) return
-        Toast.makeText(ctx, ctx.getString(R.string.notif_saved), Toast.LENGTH_LONG).show()
+        if (launch(ctx, implicit)) return@offMain
+        mainHandler.post { Toast.makeText(ctx, ctx.getString(R.string.notif_saved), Toast.LENGTH_LONG).show() }
     }
 
     /** Opens a received file given by name (looked up where it was moved to) or by path. */
-    fun openFile(ctx: Context, nameOrPath: String, exact: Boolean = false) {
+    fun openFile(ctx: Context, nameOrPath: String, exact: Boolean = false): Unit = offMain {
         val raw = nameOrPath.substringAfterLast('\\')
-        if (raw.substringAfterLast('/').let { it.isBlank() || it == ".." || it == "." }) return
+        if (raw.substringAfterLast('/').let { it.isBlank() || it == ".." || it == "." }) return@offMain
         val rel = SaveDirs.locate(ctx, raw, exact)
         val i = viewIntent(rel)
         if (!launch(ctx, i) && !RadioInstaller.viewAsRoot(i.data.toString(), i.type.orEmpty())) openFolder(ctx, dir = rel.substringBeforeLast('/'))
     }
 
-    fun openReceived(ctx: Context, path: String, background: Boolean = false) {
+    fun openReceived(ctx: Context, path: String, background: Boolean = false): Unit = offMain { openReceivedNow(ctx, path, background) }
+
+    private fun openReceivedNow(ctx: Context, path: String, background: Boolean) {
         val rel = SaveDirs.locate(ctx, path)
         val name = rel.substringAfterLast('/')
         val dir = rel.substringBeforeLast('/')
@@ -164,7 +174,9 @@ object Received {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         DiagLog.i(TAG, "open what was sent ($mime)")
-        return launch(ctx, i) || RadioInstaller.viewAsRoot(u.toString(), mime)
+        if (launch(ctx, i)) return true
+        worker.execute { if (!RadioInstaller.viewAsRoot(u.toString(), mime)) openFolder(ctx) }
+        return true
     }
 
     private fun launch(ctx: Context, i: Intent): Boolean = runCatching { ctx.startActivity(i) }
