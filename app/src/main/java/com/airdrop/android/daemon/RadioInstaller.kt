@@ -26,6 +26,11 @@ object RadioInstaller {
 
     internal fun assetForModel(model: String): String? = if (isMt6991(model)) "radio-mt6991.zip" else null
 
+    // Match the GKI release and page-size tag. OEM build IDs differ across OTAs.
+    internal fun matchesKernelRelease(release: String): Boolean =
+        release.startsWith("6.6.118-android15-8-") && release.endsWith("-4k") &&
+            release.length > "6.6.118-android15-8--4k".length
+
     fun hasRoot(): Boolean = su("id", 20).contains("uid=0")
 
     data class Lsposed(val dbFound: Boolean, val known: Boolean, val enabled: Boolean, val scoped: Boolean)

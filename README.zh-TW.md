@@ -10,7 +10,7 @@
 | OPPO Find X8s | PKT110 | 尚未在實機測試 |
 | OPPO Find X8s+ | PLB110 | 尚未在實機測試 |
 
-需要 Root（支援 `/data/adb/service.d` 開機腳本）與 LSPosed。目前只用 iPhone 測試過。預編譯的核心模組只適用於核心 `6.6.118-android15-8-o-g958f1e2e0ae5-4k`。
+需要 Root（支援 `/data/adb/service.d` 開機腳本）與 LSPosed。目前只用 iPhone 測試過。預編譯的核心模組只適用於核心 `6.6.118-android15-8-*-4k`。
 
 ## 運作方式
 

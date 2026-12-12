@@ -15,8 +15,23 @@ with ZipFile(radio.parent / "assets/radio-mt6991.zip") as archive:
     assert archive.read("bin/speed-vcmd") == (radio / "speed-vcmd.bin").read_bytes()
     for name in ("wonder", "mtk_wonder_dev"):
         version = re.search(rb"vermagic=([^ ]+)", archive.read(f"kernel/{name}.ko"))[1]
-        for script in ("service", "install", "stack"):
-            assert version + b")" in (radio / f"{script}.sh").read_bytes()
+        assert version.startswith(b"6.6.118-android15-8-") and version.endswith(b"-4k")
+# Execute only the release gate, substituting uname without touching a real radio.
+for script in ("service", "install", "stack"):
+    source = (radio / f"{script}.sh").read_text()
+    gate = source[source.index("release=$(uname -r)"):]
+    gate = gate[:gate.index("esac") + 4]
+    for release, expected in [
+        (version.decode(), 0),
+        ("6.6.118-android15-8-g9bc34d5b0c79-abogki537459655-4k", 0),
+        ("6.6.118-android15-80-test-4k", 2),
+        ("6.6.118-android15-8-test-16k", 2),
+        ("6.6.119-android15-8-test-4k", 2),
+        ("6.6.118-android15-8--4k", 2),
+    ]:
+        result = subprocess.run(["sh", "-c", 'uname() { echo "$fixture"; }\n' + gate],
+                                env={"fixture": release}, capture_output=True)
+        assert result.returncode == expected, (script, release, result)
 stack = (radio / "stack.sh").read_text()
 assert "kptr_restrict" not in stack and "PRIV_OFFSET" not in stack
 installer = (radio / "install.sh").read_text()

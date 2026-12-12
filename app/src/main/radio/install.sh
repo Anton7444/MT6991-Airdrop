@@ -1,7 +1,8 @@
 #!/system/bin/sh
-case "$(uname -r)" in
-    6.6.118-android15-8-o-g958f1e2e0ae5-4k) ;;
-    *) echo 'Unsupported kernel. Requires 6.6.118-android15-8-o-g958f1e2e0ae5-4k'; exit 2 ;;
+release=$(uname -r)
+case "$release" in
+    6.6.118-android15-8-?*-4k) ;;
+    *) echo "Unsupported kernel $release. Expected 6.6.118-android15-8 with a 4k build"; exit 2 ;;
 esac
 # A process lock is released automatically on exit. Close fd 9 in child services.
 exec 9>/data/adb/.airdrop-install.lock

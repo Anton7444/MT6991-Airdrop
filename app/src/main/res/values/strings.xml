@@ -80,7 +80,7 @@
     <string name="err_noroot">No root. Allow AirDrop in KernelSU, then retry.</string>
     <string name="err_unsupported_device">This device isn’t supported.</string>
     <string name="err_existing_module">An Owly KernelSU module already exists. Remove it first.</string>
-    <string name="err_unpack">Couldn’t unpack files: %1$s</string>
+    <string name="err_unpack">Service installation failed. %1$s</string>
 
     <string name="coex_title">Keep Wi-Fi connected</string>
     <string name="coex_body">Stay on Wi-Fi while AirDrop is on, if supported.</string>
@@ -143,8 +143,8 @@
     <string name="status_module_noscope">Enabled, but the share app is not selected in its scope.</string>
     <string name="status_module_restart">Enabled in LSPosed. Force-stop the share app to load it.</string>
     <string name="status_kernel">Kernel</string>
-    <string name="status_kernel_ok">%1$s · compatible</string>
-    <string name="status_kernel_no">%1$s · radio drivers are built for 6.6.118</string>
+    <string name="status_kernel_ok">%1$s · kernel version matches</string>
+    <string name="status_kernel_no">%1$s · radio drivers are built for 6.6.118-android15-8-*-4k</string>
     <string name="status_update">Update</string>
     <string name="update_title">Updates</string>
     <string name="update_current">Version %1$s</string>

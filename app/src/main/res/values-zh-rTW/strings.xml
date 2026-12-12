@@ -80,7 +80,7 @@
     <string name="err_noroot">沒有 root 權限。請在 KernelSU 中允許 AirDrop 後重試。</string>
     <string name="err_unsupported_device">不支援此裝置。</string>
     <string name="err_existing_module">已有 Owly KernelSU 模組，請先移除。</string>
-    <string name="err_unpack">無法解壓檔案：%1$s</string>
+    <string name="err_unpack">服務安裝失敗。%1$s</string>
 
     <string name="coex_title">保持 Wi-Fi 連線</string>
     <string name="coex_body">AirDrop 運行時保持 Wi-Fi 連線（需驅動支援）。</string>
@@ -143,7 +143,7 @@
     <string name="status_module_noscope">已啟用，但尚未勾選分享程式作用域。</string>
     <string name="status_module_restart">已在 LSPosed 啟用。請強制停止分享程式以載入。</string>
     <string name="status_kernel">核心</string>
-    <string name="status_kernel_ok">%1$s · 相容</string>
+    <string name="status_kernel_ok">%1$s · 核心版本符合</string>
     <string name="status_kernel_no">%1$s · 無線電驅動是為 6.6.118 編譯</string>
     <string name="status_update">更新</string>
     <string name="update_title">更新</string>

@@ -19,10 +19,11 @@ etc_is_intact() {
 }
 
 preflight() {
-case "$(uname -r)" in
-    6.6.118-android15-8-o-g958f1e2e0ae5-4k) ;;
-    *) echo 'Unsupported kernel. Requires 6.6.118-android15-8-o-g958f1e2e0ae5-4k'; exit 2 ;;
-esac
+    release=$(uname -r)
+    case "$release" in
+        6.6.118-android15-8-?*-4k) ;;
+        *) echo "Unsupported kernel $release. Expected 6.6.118-android15-8 with a 4k build"; exit 2 ;;
+    esac
 
     [ "$(id -u)" = 0 ] || { echo 'need root'; return 2; }
     etc_is_intact || { echo '/system/etc is not intact; refusing to load'; return 1; }
