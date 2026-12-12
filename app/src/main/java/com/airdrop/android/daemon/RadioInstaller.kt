@@ -315,6 +315,8 @@ object RadioInstaller {
           for p in sys.boot.reason sys.boot.reason.last ro.boot.bootreason persist.sys.boot.reason; do echo "${'$'}p=${'$'}(getprop ${'$'}p)"; done
           echo "--- previous boot: watchdog log (modified ${'$'}(date -r ${'$'}S/stack/watch.log '+%m-%d %H:%M:%S' 2>/dev/null))"
           tail -n 25 ${'$'}S/stack/watch.log 2>/dev/null
+          echo "--- previous boot: radio modules unloaded ${'$'}(cut -d' ' -f2 ${'$'}S/stack/reloads 2>/dev/null || echo 0) time(s) (radio log modified ${'$'}(date -r ${'$'}S/stack/radio.log '+%m-%d %H:%M:%S' 2>/dev/null))"
+          tail -n 15 ${'$'}S/stack/radio.log 2>/dev/null
           echo "--- previous boot: daemon log (modified ${'$'}(date -r ${'$'}S/daemon.log '+%m-%d %H:%M:%S' 2>/dev/null))"
           tail -c 200000 ${'$'}S/daemon.log 2>/dev/null | grep -a STATS | tail -n 1
           tail -c 200000 ${'$'}S/daemon.log 2>/dev/null | grep -a -v STATS | tail -n 25

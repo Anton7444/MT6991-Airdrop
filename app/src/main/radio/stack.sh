@@ -13,6 +13,41 @@ mkdir -p "$STATE"
 log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG"; }
 loaded() { grep -q "^$1 " /proc/modules 2>/dev/null; }
 
+# Every unload of the radio modules is counted per boot: the shim hooks the
+# vendor Wi-Fi driver's receive path, and unloading it while Wi-Fi is busy is
+# the prime suspect for the kernel panics seen with AirDrop on. The reboot
+# record reports the count of the boot that crashed.
+note_unload() {
+    why=$*
+    bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    set -- $(cat "$STATE/reloads" 2>/dev/null)
+    n=0
+    [ "${1:-}" = "$bid" ] && n=${2:-0}
+    n=$((n + 1))
+    echo "$bid $n" > "$STATE/reloads"
+    log "unloading the radio modules ($n this boot): $why"
+}
+
+# Unloading and reloading the modules is what the heavy path did every time.
+# When both are loaded and their radio is intact, recreate the interfaces on
+# them instead; only a radio that stays deaf is reloaded.
+reuse_loaded() {
+    loaded wonder && loaded mtk_wonder_dev || return 1
+    [ -e /sys/class/ieee80211/wonder ] && [ -e /sys/class/net/wondertap0 ] || return 1
+    ip link set wondertap0 up 2>>"$LOG"
+    iw phy wonder interface add wonder0 type monitor 2>>"$LOG" || return 1
+    ip link set wonder0 up 2>>"$LOG" || return 1
+    iw dev wonder0 set channel "$CHAN" 2>>"$LOG" || return 1
+    iw phy wonder interface add awdl0 type monitor 2>>"$LOG" || return 1
+    ip link set awdl0 up 2>>"$LOG" || return 1
+    iw dev awdl0 set channel "$CHAN" 2>>"$LOG"
+    ip -6 addr show awdl0 2>/dev/null | grep -q inet6 || ip -6 addr add fe80::1/64 dev awdl0 2>>"$LOG"
+    [ "$(cat /sys/class/net/wondertap0/operstate 2>/dev/null)" = up ] || return 1
+    [ "$(cat /sys/module/wonder/parameters/opairshare_rx_nodrv 2>/dev/null || echo 0)" = 0 ] || return 1
+    log "radio up on channel $CHAN on the modules already loaded"
+    echo "radio up: 2 interfaces on channel $CHAN (modules kept)"
+}
+
 etc_is_intact() {
     [ "$(ls /system/etc 2>/dev/null | wc -l)" -ge 70 ] &&
         [ -e /system/etc/llndk.libraries.txt ]
@@ -97,6 +132,16 @@ try_up() {
         [ -e /sys/class/net/$i ] && iw dev "$i" del 2>/dev/null
     done
 
+    if [ "${KEEP_TRIED:-0}" = 0 ]; then
+        KEEP_TRIED=1
+        reuse_loaded && return 0
+        for i in wonder0 awdl0; do
+            [ -e /sys/class/net/$i ] && ip link set "$i" down 2>/dev/null
+            [ -e /sys/class/net/$i ] && iw dev "$i" del 2>/dev/null
+        done
+    fi
+
+    if loaded wonder || loaded mtk_wonder_dev; then note_unload "the loaded radio would not come back"; fi
     if loaded wonder; then
         rmmod wonder 2>>"$LOG" || log "rmmod wonder failed"
         log "unloaded a previous wonder"
@@ -206,6 +251,7 @@ do_up() {
 do_down() {
     pkill -x owly 2>/dev/null
     sleep 1
+    if loaded wonder || loaded mtk_wonder_dev; then note_unload "stack down"; fi
     for i in wonder0 awdl0; do
         [ -e /sys/class/net/$i ] && ip link set "$i" down 2>/dev/null
         [ -e /sys/class/net/$i ] && iw dev "$i" del 2>/dev/null
