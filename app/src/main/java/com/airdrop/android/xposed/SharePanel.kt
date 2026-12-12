@@ -245,7 +245,7 @@ object SharePanel {
         scanning = false
         main.removeCallbacks(renewScan)
         // The app's own screen may still be discovering on the same daemon.
-        if (!Island.appWantsDiscovery) client.send(Cmd.discover(false))
+        if (com.airdrop.android.daemon.mayStopDaemonDiscovery(Island.appWantsDiscovery)) client.send(Cmd.discover(false))
         runCatching { Island.relaySearch(false) }
         if (outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
     }
@@ -380,18 +380,18 @@ object SharePanel {
                 if (uris.isEmpty() && com.airdrop.android.daemon.isWebUrl(text)) urls.add(text)
                 else {
                     check(box.mkdirs())
+                    // Names given out in this send. Not File.exists(): a link to a file this process may not
+                    // read looks absent, and the second file of the same name would then collide with it.
+                    val used = HashSet<String>()
                     uris.forEachIndexed { index, uri ->
                         task.checkActive()
-                        val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, task.signal)?.use { if (it.moveToFirst()) it.getString(0) else null }
-                            .orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "file-$index" }
-                        val size = runCatching {
-                            app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null, task.signal)
-                                ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L } ?: -1L
-                        }.getOrDefault(-1L)
+                        val info = fileInfo(uri, task.signal)
+                        val name = info.name.orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "file-$index" }
+                        val size = info.size
                         totalBytes = if (totalBytes < 0 || size < 0) -1L else totalBytes + size
-                        val file = Island.uniqueFile(box, name)
+                        val file = File(box, Island.uniqueName(used, name))
                         // A gallery file is linked, not copied: the daemon reads it in place as root.
-                        val direct = directSource(uri)
+                        val direct = directSource(uri, info)
                         if (direct != null && runCatching { android.system.Os.symlink(direct, file.path); true }.getOrDefault(false)) {
                             paths.add(file.path)
                             return@forEachIndexed
@@ -399,7 +399,7 @@ object SharePanel {
                         task.copy(app.contentResolver.openInputStream(uri) ?: error("Cannot open $uri"), file)
                         paths.add(file.path)
                     }
-                    if (uris.isEmpty() && text.isNotBlank()) paths.add(File(box, "text.txt").apply { writeText(text) }.path)
+                    if (uris.isEmpty() && text.isNotBlank()) paths.add(File(box, Island.uniqueName(used, "text.txt")).apply { writeText(text) }.path)
                 }
                 check(paths.isNotEmpty() || urls.isNotEmpty()) { "Nothing shared" }
                 val command = Cmd.send(key.removePrefix(PREFIX), paths, urls)
@@ -439,16 +439,40 @@ object SharePanel {
      * Where root can read [uri] in place, if it is a shared-storage file this process can see whole; null to
      * copy it. The size check catches a pending or half-written MediaStore entry.
      */
-    private fun directSource(uri: Uri): String? = runCatching {
-        if (uri.scheme != "content") return@runCatching null
-        app.contentResolver.query(uri, arrayOf("_data", OpenableColumns.SIZE), null, null, null)?.use { c ->
+    private class FileInfo(val name: String?, val size: Long, val data: String?)
+
+    /**
+     * Name, size and file path of [uri] in one query (a large batch of photos otherwise asks the provider
+     * three times per file). A provider that refuses the path column is asked again without it.
+     */
+    private fun fileInfo(uri: Uri, signal: android.os.CancellationSignal): FileInfo {
+        fun ask(cols: Array<String>): FileInfo? = app.contentResolver.query(uri, cols, null, null, null, signal)?.use { c ->
             if (!c.moveToFirst()) return@use null
-            val data = c.getColumnIndex("_data").takeIf { it >= 0 }?.let { c.getString(it) } ?: return@use null
-            val size = c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getLong(it) } ?: return@use null
-            val root = com.airdrop.android.daemon.mediaRootPath(data) ?: return@use null
-            val seen = File(data)
-            root.takeIf { size > 0 && seen.isFile && seen.length() == size }
+            fun col(n: String) = c.getColumnIndex(n).takeIf { it >= 0 && !c.isNull(it) }
+            FileInfo(
+                col(OpenableColumns.DISPLAY_NAME)?.let { c.getString(it) },
+                col(OpenableColumns.SIZE)?.let { c.getLong(it) } ?: -1L,
+                col("_data")?.let { c.getString(it) },
+            )
         }
+        val full = try {
+            ask(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, "_data"))
+        } catch (e: android.os.OperationCanceledException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return full ?: runCatching { ask(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)) }
+            .onFailure { if (it is android.os.OperationCanceledException) throw it }.getOrNull() ?: FileInfo(null, -1L, null)
+    }
+
+    private fun directSource(uri: Uri, info: FileInfo): String? = runCatching {
+        if (uri.scheme != "content") return@runCatching null
+        val data = info.data ?: return@runCatching null
+        val size = info.size.takeIf { it > 0 } ?: return@runCatching null
+        val root = com.airdrop.android.daemon.mediaRootPath(data) ?: return@runCatching null
+        val seen = File(data)
+        root.takeIf { seen.isFile && seen.length() == size }
     }.getOrNull()
 
     private fun failed(key: String, box: File, reason: String) {

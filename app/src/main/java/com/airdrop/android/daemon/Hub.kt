@@ -550,7 +550,10 @@ object Hub {
         @Volatile var lastEventAt: Long, @Volatile var acked: Boolean = false,
         val preparation: SendPreparation = SendPreparation(),
         val identity: AppleIdentity.Target? = null,
-    )
+    ) {
+        /** Whether this round's own "asking" (or progress, late) has arrived: until then, events may be the last round's. */
+        @Volatile var roundSeen = false
+    }
     private val sendWatches = ConcurrentHashMap<String, SendWatch>()
 
     private class RecvWatch(@Volatile var lastActivityAt: Long, @Volatile var retried: Boolean = false)
@@ -558,6 +561,7 @@ object Hub {
     private val askedAt = ConcurrentHashMap<Long, Long>()
 
     private const val WATCH_POLL_MS = 2_000L
+    private const val LATE_EVENT_MS = 3_000L
     private const val INCOMING_ASK_MS = 5 * 60_000L
 
     @Synchronized private fun checkWatches() {
@@ -783,20 +787,16 @@ object Hub {
         else AppleIdentity.targets.value.firstOrNull { it.mac.equals(mac, ignoreCase = true) }
 
     /** Screens that want discovery now. A closing share sheet must not stop the main screen's discovery. */
-    private val discoverHolds = ConcurrentHashMap.newKeySet<String>()
+    private val discoverHolds = DiscoveryHolds()
 
     /** AirDrop is off: discovery stops for every screen that held it. */
     private fun stopDiscovery() {
-        discoverHolds.toList().forEach { sleepReceiver(it) }
-        discoverHolds.clear()
+        discoverHolds.clear().forEach { sleepReceiver(it) }
         discover(false)
     }
 
     fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
-        if (on) discoverHolds.add(wake) else {
-            discoverHolds.remove(wake)
-            if (discoverHolds.isNotEmpty()) { sleepReceiver(wake); return }
-        }
+        if (on) discoverHolds.hold(wake) else if (!discoverHolds.release(wake)) { sleepReceiver(wake); return }
         // The system share panel keeps its own Apple ID search while it is open.
         if (on) AppleIdentity.search() else if (!panelSearching) AppleIdentity.stopSearch()
         if (on) wakeReceiver(wake) else sleepReceiver(wake)
@@ -1039,7 +1039,9 @@ object Hub {
                 val started = android.os.SystemClock.elapsedRealtime()
                 // Gallery files are sent from where they are (root reads them), not copied first: a large video
                 // otherwise waits for a full copy before the receiver is even asked.
-                val direct = directSources(uris)
+                // One provider query per item for name, size and path; a big batch of photos otherwise asked three times each.
+                val infos = uris.map { shareInfo(it, watch.preparation.signal) }
+                val direct = directSources(uris, infos)
                 val directFiles = ArrayList<Pair<String, String>>() // name to root path, for the daemon
                 val files = ArrayList<File>()
                 var copied = 0
@@ -1047,9 +1049,7 @@ object Hub {
                 val usedNames = HashSet<String>()
                 uris.forEachIndexed { index, uri ->
                     watch.preparation.checkActive()
-                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null, watch.preparation.signal)?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
-                    }.orEmpty().substringAfterLast('/').substringAfterLast('\\').let { safeName(it) }
+                    val name = infos[index].name.orEmpty().substringAfterLast('/').substringAfterLast('\\').let { safeName(it) }
                         .let { if (watch.identity != null) distinctName(usedNames, it) else it }
                     val dir = File(box, index.toString()).apply { mkdirs() }
                     val file = File(dir, name)
@@ -1095,13 +1095,7 @@ object Hub {
                     return@Thread
                 }
                 val staged = files.map { FileProvider.getUriForFile(ctx, "${ctx.packageName}.sharefiles", it) }
-                val total = uris.fold(0L) { acc, u ->
-                    val size = runCatching {
-                        ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
-                            ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L } ?: -1L
-                    }.getOrDefault(-1L)
-                    if (acc < 0 || size < 0) -1L else acc + size
-                }
+                val total = infos.fold(0L) { acc, info -> if (acc < 0 || info.size < 0) -1L else acc + info.size }
                 prepared()
                 val i = Intent().putExtra("cmd", "send").putExtra("mac", mac).putExtra("text", t).putExtra("total_bytes", total)
                 if (directFiles.isNotEmpty()) {
@@ -1185,7 +1179,12 @@ object Hub {
             cancelledAt.remove(mac)
             panelMacs[mac] = Outgoing(mac, SendState.Asking)
             if (target == null) {
-                _outgoing.update { it + (mac to Outgoing(mac, SendState.Failed, error = ctx.getString(R.string.id_err_not_listening))) }
+                val failed = Outgoing(mac, SendState.Failed, error = ctx.getString(R.string.id_err_not_listening))
+                _outgoing.update { it + (mac to failed) }
+                // The same failure twice in a row is an equal value, which the flow does not emit again:
+                // tell the panel directly or it stays at "preparing".
+                panelMacs.remove(mac)
+                mirrorToPanel(mac, failed)
                 return
             }
             watch = SendWatch(android.os.SystemClock.elapsedRealtime(), identity = target)
@@ -1210,33 +1209,49 @@ object Hub {
                     if (now == last) continue
                     panelMacs[mac] = now
                     if (!now.active) panelMacs.remove(mac)
-                    val state = when (now.state) {
-                        SendState.Asking -> "asking"; SendState.Sending -> "sending"; SendState.Delivered -> "delivered"
-                        SendState.Declined -> "declined"; SendState.Cancelled -> "cancelled"; SendState.Failed -> "failed"
-                    }
-                    val json = JSONObject().put("ev", "transfer").put("mac", mac).put("state", state)
-                        .put("sent", now.sent).put("total", now.total).put("error", now.error)
-                    askModule(Intent().putExtra("cmd", "event").putExtra("json", json.toString()))
+                    mirrorToPanel(mac, now)
                 }
             }
         }
+    }
+
+    private fun mirrorToPanel(mac: String, now: Outgoing) {
+        val state = when (now.state) {
+            SendState.Asking -> "asking"; SendState.Sending -> "sending"; SendState.Delivered -> "delivered"
+            SendState.Declined -> "declined"; SendState.Cancelled -> "cancelled"; SendState.Failed -> "failed"
+        }
+        val json = JSONObject().put("ev", "transfer").put("mac", mac).put("state", state)
+            .put("sent", now.sent).put("total", now.total).put("error", now.error)
+        askModule(Intent().putExtra("cmd", "event").putExtra("json", json.toString()))
     }
 
     /**
      * For each shared item, the path root can read it at, when it is a file in shared storage whose size root
      * sees as the provider reports it; null to copy it instead. One root shell for the whole batch.
      */
-    private fun directSources(uris: List<Uri>): List<String?> {
-        val candidates = uris.map { uri ->
-            runCatching {
-                if (uri.scheme != "content") return@runCatching null
-                ctx.contentResolver.query(uri, arrayOf("_data", android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
-                    if (!c.moveToFirst()) return@use null
-                    val data = c.getColumnIndex("_data").takeIf { it >= 0 }?.let { c.getString(it) }
-                    val size = c.getColumnIndex(android.provider.OpenableColumns.SIZE).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getLong(it) } ?: -1L
-                    mediaRootPath(data)?.takeIf { size > 0 }?.let { it to size }
-                }
-            }.getOrNull()
+    private class ShareInfo(val name: String?, val size: Long, val data: String?)
+
+    /** Name, size and file path of a shared item, in one query; asked again without the path if refused. */
+    private fun shareInfo(uri: Uri, signal: android.os.CancellationSignal): ShareInfo {
+        fun ask(cols: Array<String>): ShareInfo? = ctx.contentResolver.query(uri, cols, null, null, null, signal)?.use { c ->
+            if (!c.moveToFirst()) return@use null
+            fun col(n: String) = c.getColumnIndex(n).takeIf { it >= 0 && !c.isNull(it) }
+            ShareInfo(
+                col(android.provider.OpenableColumns.DISPLAY_NAME)?.let { c.getString(it) },
+                col(android.provider.OpenableColumns.SIZE)?.let { c.getLong(it) } ?: -1L,
+                col("_data")?.let { c.getString(it) },
+            )
+        }
+        val cols = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
+        val full = try { ask(cols + "_data") } catch (e: android.os.OperationCanceledException) { throw e } catch (_: Exception) { null }
+        return full ?: try { ask(cols) } catch (e: android.os.OperationCanceledException) { throw e } catch (_: Exception) { null }
+            ?: ShareInfo(null, -1L, null)
+    }
+
+    private fun directSources(uris: List<Uri>, infos: List<ShareInfo>): List<String?> {
+        val candidates = uris.mapIndexed { i, uri ->
+            if (uri.scheme != "content") null
+            else infos[i].let { info -> mediaRootPath(info.data)?.takeIf { info.size > 0 }?.let { it to info.size } }
         }
         val wanted = candidates.filterNotNull()
         if (wanted.isEmpty()) return List(uris.size) { null }
@@ -1412,6 +1427,19 @@ object Hub {
                 if (freshRound) cancelledAt.remove(e.out.mac)
                 if (cancelledAt.containsKey(e.out.mac) && !sendWatches.containsKey(e.out.mac)) return
                 if (sendWatches[e.out.mac]?.preparation?.dispatchedAt == null && sendWatches.containsKey(e.out.mac)) return
+                sendWatches[e.out.mac]?.let { w ->
+                    // Sent again right after a cancel: the cancelled round's last events can still be on their
+                    // way. Before this round's "asking", a cancel or progress seen soon after dispatch is theirs.
+                    if (!w.roundSeen) {
+                        val since = now - (w.preparation.dispatchedAt ?: now)
+                        val stale = since < LATE_EVENT_MS && (e.out.state == SendState.Cancelled || e.out.state == SendState.Sending)
+                        if (stale) {
+                            DiagLog.i(TAG, "ignoring a late ${e.out.state} for ${Redact.mac(e.out.mac)} from the previous send")
+                            return
+                        }
+                        w.roundSeen = true
+                    }
+                }
                 val before = _outgoing.value[e.out.mac]
                 if (before?.state == SendState.Sending && e.out.state == SendState.Asking) return
                 if (!freshRound && before != null && !before.active && e.out.state == SendState.Asking) return

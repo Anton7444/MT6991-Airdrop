@@ -548,7 +548,7 @@ object Island {
                         module.log(android.util.Log.INFO, Module.TAG, "app asked to discover=$on", null)
                         wantDiscover = on
                         // The open share panel still needs the daemon's discovery.
-                        if (!on && SharePanel.isScanning) Unit
+                        if (!on && !com.airdrop.android.daemon.mayStopDaemonDiscovery(SharePanel.isScanning)) Unit
                         else if (!on || !nativeReceiving()) client.send(Cmd.discover(on), ttlMs = 15_000L)
                     }
                     "cancel" -> i.getStringExtra("mac")?.let {
@@ -595,7 +595,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix20-stable"
+    private const val BUILD = "fix21-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -679,7 +679,7 @@ object Island {
                             continue
                         }
                         // Keep the name reserved if the failed link could not be removed.
-                        if (link.delete()) used.remove(link.name)
+                        if (link.delete()) used.remove(link.name.lowercase())
                     }
                     if (cancelled()) error("cancelled")
                     val f = File(box, uniqueName(used, nameOf(uri)))
@@ -743,7 +743,8 @@ object Island {
         var candidate = clean; var n = 1
         val stem = clean.substringBeforeLast('.', clean)
         val ext = clean.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
-        while (!used.add(candidate)) candidate = "$stem ($n)$ext".also { n++ }
+        // Apple devices treat names case-insensitively: "A.jpg" and "a.jpg" are one name to them.
+        while (!used.add(candidate.lowercase())) candidate = "$stem ($n)$ext".also { n++ }
         return candidate
     }
 
@@ -752,7 +753,8 @@ object Island {
         var f = File(dir, name); var n = 1
         val stem = name.substringBeforeLast('.', name)
         val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
-        while (f.exists()) f = File(dir, "$stem ($n)$ext").also { n++ }
+        // The link itself, not what it points to: a link to an unreadable file must still count as taken.
+        while (java.nio.file.Files.exists(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) f = File(dir, "$stem ($n)$ext").also { n++ }
         return f
     }
 

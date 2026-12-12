@@ -31,9 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -55,13 +53,18 @@ class ShareTargetActivity : ComponentActivity() {
         if (uris.isEmpty() && text.isBlank()) { finish(); return }
         Hub.init(this)
         Hub.discover(true, wake = WAKE)
+        // A new share starts clean; a rotation keeps the send in progress and its "preparing" state.
+        if (savedInstanceState == null) { preparing.value = false; prepared.value = false }
         setContent {
             AirDropTheme {
                 val peers by Hub.peers.collectAsStateWithLifecycle()
                 val connected by Hub.connected.collectAsStateWithLifecycle()
-                var preparing by remember { mutableStateOf(false) }
+                val busy by preparing.collectAsStateWithLifecycle()
+                val done by prepared.collectAsStateWithLifecycle()
+                // Whichever instance is showing when the files are read closes; one rotated away cannot.
+                LaunchedEffect(done) { if (done) finish() }
                 ModalBottomSheet(
-                    onDismissRequest = { if (!preparing) finish() },
+                    onDismissRequest = { if (!busy) finish() },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
@@ -74,7 +77,7 @@ class ShareTargetActivity : ComponentActivity() {
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
                         )
                         Spacer(Modifier.height(8.dp))
-                        if (preparing) {
+                        if (busy) {
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -118,9 +121,9 @@ class ShareTargetActivity : ComponentActivity() {
                                 }
                                 ListItem(
                                     // Stays open until the files are read: the read grant may end with this screen.
-                                    modifier = Modifier.clickable(enabled = !preparing) {
-                                        preparing = true
-                                        Hub.send(p.mac, uris, text) { finish() }
+                                    modifier = Modifier.clickable(enabled = !busy) {
+                                        preparing.value = true
+                                        Hub.send(p.mac, uris, text) { prepared.value = true }
                                     },
                                     leadingContent = { DeviceAvatar(p.model, p.mac) },
                                     headlineContent = {
@@ -148,6 +151,12 @@ class ShareTargetActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        /** Outlive a rotation: the send started by the old instance finishes the new one. */
+        private val preparing = kotlinx.coroutines.flow.MutableStateFlow(false)
+        private val prepared = kotlinx.coroutines.flow.MutableStateFlow(false)
     }
 
     override fun onDestroy() {
