@@ -398,6 +398,26 @@ object RadioInstaller {
         return out.lines().any { it.trim() == n }
     }
 
+    /**
+     * The Wi-Fi frequency in MHz (0 when not connected) and the channel the AirDrop daemon runs on (6 or 149;
+     * 0 when it is not running), in one root shell.
+     */
+    fun radioChannels(): Pair<Int, Int> {
+        val out = su(
+            "echo \"W \$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ { print int(\$2); exit }')\"; " +
+                "for p in \$(pidof owly); do echo \"E \$(readlink /proc/\$p/exe)\"; done",
+            10,
+        )
+        val wifi = out.lines().firstOrNull { it.startsWith("W ") }?.removePrefix("W ")?.trim()?.toIntOrNull() ?: 0
+        val exes = out.lines().filter { it.startsWith("E ") }.map { it.removePrefix("E ").trim() }
+        val ch = when {
+            exes.any { it.contains("/profiles/6/") } -> 6
+            exes.any { it.endsWith("/owly") } -> 149
+            else -> 0
+        }
+        return wifi to ch
+    }
+
     /** Stops the daemon; its watchdog starts it again, which rereads its name. */
     fun restartDaemon() = suDetached("pkill -x owly")
 

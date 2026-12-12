@@ -235,6 +235,19 @@ object Hub {
         pushPolicy()
     }
 
+    /** What the radios are doing now, for the settings screen: Wi-Fi frequency (MHz, 0 = none), AirDrop channel. */
+    data class Radios(val wifiMhz: Int = 0, val airdropChannel: Int = 0, val known: Boolean = false)
+
+    private val _radios = MutableStateFlow(Radios())
+    val radios: StateFlow<Radios> = _radios
+    private val radiosBusy = java.util.concurrent.atomic.AtomicBoolean()
+
+    fun refreshRadios() = once(radiosBusy, "airdrop-radios") {
+        if (_rootOk.value != true) return@once
+        val (wifi, ch) = RadioInstaller.radioChannels()
+        _radios.value = Radios(wifi, ch, true)
+    }
+
     private fun yieldForSends() = _fastSend.value && _channel.value == Channel.Auto
 
     /**
@@ -1000,7 +1013,14 @@ object Hub {
                     return@Thread
                 }
                 val staged = files.map { FileProvider.getUriForFile(ctx, "${ctx.packageName}.sharefiles", it) }
-                val i = Intent().putExtra("cmd", "send").putExtra("mac", mac).putExtra("text", t)
+                val total = uris.fold(0L) { acc, u ->
+                    val size = runCatching {
+                        ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
+                            ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L } ?: -1L
+                    }.getOrDefault(-1L)
+                    if (acc < 0 || size < 0) -1L else acc + size
+                }
+                val i = Intent().putExtra("cmd", "send").putExtra("mac", mac).putExtra("text", t).putExtra("total_bytes", total)
                 if (directFiles.isNotEmpty()) {
                     i.putStringArrayListExtra("direct_names", ArrayList(directFiles.map { it.first }))
                     i.putStringArrayListExtra("direct_paths", ArrayList(directFiles.map { it.second }))

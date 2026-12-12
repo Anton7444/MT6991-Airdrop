@@ -364,6 +364,8 @@ object SharePanel {
                 }
                 val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
                 val paths = arrayListOf<String>(); val urls = arrayListOf<String>()
+                // For the faster-sends decision; -1 when any size is unknown.
+                var totalBytes = 0L
                 if (uris.isEmpty() && com.airdrop.android.daemon.isWebUrl(text)) urls.add(text)
                 else {
                     check(box.mkdirs())
@@ -371,6 +373,11 @@ object SharePanel {
                         task.checkActive()
                         val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, task.signal)?.use { if (it.moveToFirst()) it.getString(0) else null }
                             .orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "file-$index" }
+                        val size = runCatching {
+                            app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null, task.signal)
+                                ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L } ?: -1L
+                        }.getOrDefault(-1L)
+                        totalBytes = if (totalBytes < 0 || size < 0) -1L else totalBytes + size
                         val file = Island.uniqueFile(box, name)
                         // A gallery file is linked, not copied: the daemon reads it in place as root.
                         val direct = directSource(uri)
@@ -385,6 +392,12 @@ object SharePanel {
                 }
                 check(paths.isNotEmpty() || urls.isNotEmpty()) { "Nothing shared" }
                 val command = Cmd.send(key.removePrefix(PREFIX), paths, urls)
+                // With faster sends on, a large send moves to 5 GHz first (blocks this worker, not the UI).
+                if (key !in identityKeys && paths.isNotEmpty()) {
+                    task.checkActive()
+                    Island.stepAsideIfWorth(totalBytes)
+                    task.checkActive()
+                }
                 main.post {
                     if (preparing[key] !== task || outgoing[key] != box) return@post
                     preparing.remove(key)
@@ -396,8 +409,7 @@ object SharePanel {
                         )
                         return@post
                     }
-                    // Wi-Fi switching is disabled for panel sends. Enqueue only while
-                    // this request still owns the slot, in the same order as cancellation.
+                    // Enqueue only while this request still owns the slot, in the same order as cancellation.
                     client.send(command, ttlMs = 10_000L) {
                         main.post { failed(key, box, "The AirDrop service is not responding") }
                     }

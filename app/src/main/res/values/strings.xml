@@ -194,14 +194,14 @@
     <string name="id_filter_notice">This filter matches shared contact details without verifying Apple signatures. When inactive, anyone can send a request. Confirm the sender before accepting.</string>
 
     <string name="wifi_title">Wi-Fi &amp; AirDrop</string>
-    <string name="wifi_body">AirDrop always runs beside Wi-Fi and never pauses or slows it. When Wi-Fi uses 5 GHz, AirDrop waits on 2.4 GHz; otherwise it uses 5 GHz channel 149 at full speed.</string>
+    <string name="wifi_body">AirDrop runs beside Wi-Fi without slowing it.</string>
     <string name="channel_title">AirDrop channel</string>
     <string name="channel_auto">Auto</string>
-    <string name="channel_auto_sub">Picks the channel that leaves Wi-Fi alone: 149 when Wi-Fi is off, on 2.4 GHz or on 149 itself; 6 when Wi-Fi is on another 5 GHz channel.</string>
+    <string name="channel_auto_sub">Picks the channel that leaves Wi-Fi alone.</string>
     <string name="channel_6">2.4 GHz (6)</string>
-    <string name="channel_6_sub">Always channel 6. Use this for a Hackintosh (Intel or MediaTek Wi-Fi card) that cannot find this device: its AirDrop listens on channel 6 when it is not on Wi-Fi, or on a 2.4 GHz network on channel 6. Slower (about 4 MB/s).</string>
+    <string name="channel_6_sub">Slower (about 4 MB/s). For a Hackintosh that cannot find this device.</string>
     <string name="channel_149">5 GHz (149)</string>
-    <string name="channel_149_sub">Always channel 149, fastest. A Mac on a 5 GHz network on channel 149 finds this device. Beside Wi-Fi on another 5 GHz channel this slows Wi-Fi a lot.</string>
+    <string name="channel_149_sub">Fastest, but slows Wi-Fi on another 5 GHz channel.</string>
     <string name="name_title">AirDrop name</string>
     <string name="name_body">Others see this device as “%1$s”.</string>
     <string name="name_field">Name shown to others</string>
@@ -217,6 +217,14 @@
     <string name="auto_open_title">Open received files</string>
     <string name="auto_open_sub">Show a file as soon as it arrives.</string>
     <string name="fast_send_title">Faster sends</string>
-    <string name="fast_send_sub">When Wi-Fi is on a 5 GHz channel other than 149, each send moves to 5 GHz at full speed and Wi-Fi pauses until it is done. Sends take about 10 s longer to start. Receiving is unchanged.</string>
+    <string name="fast_send_sub">When AirDrop waits on 2.4 GHz, sends of 100 MB or more move to 5 GHz at full speed and Wi-Fi pauses meanwhile. Skipped while something is downloading.</string>
     <string name="fast_send_auto_only">Only with the Auto channel.</string>
+    <string name="wifi_none">Wi-Fi: not connected</string>
+    <string name="wifi_on_band">Wi-Fi: %1$s GHz ch %2$d</string>
+    <string name="airdrop_on_channel">AirDrop: ch %1$d (%2$s GHz)</string>
+    <string name="airdrop_not_running">AirDrop: not running</string>
+    <string name="advice_full">AirDrop runs at full speed and Wi-Fi is unaffected.</string>
+    <string name="advice_shared">AirDrop waits on 2.4 GHz (about 4 MB/s) so Wi-Fi keeps its speed. For full speed without slowing Wi-Fi, set the router\'s 5 GHz to channel 149, or connect this device to 2.4 GHz Wi-Fi.</string>
+    <string name="advice_149_slows">Wi-Fi is on another 5 GHz channel: with AirDrop pinned to 149 Wi-Fi slows down a lot.</string>
+    <string name="advice_pinned_6">AirDrop is pinned to 2.4 GHz (about 4 MB/s).</string>
 </resources>

@@ -100,30 +100,64 @@ object Island {
         runCatching { app.getSharedPreferences("airdrop_bridge", Context.MODE_PRIVATE).edit().putBoolean("yield", on).apply() }
     }
 
-    fun dispatchSend(mac: String, paths: List<String>, urls: List<String>, allowYield: Boolean = true, onUnreachable: () -> Unit) {
-        if (allowYield && yieldSends && coexWantedNow && yieldHelps()) {
-            try {
-                module.log(android.util.Log.INFO, Module.TAG, "Wi-Fi steps aside for this send", null)
-                yielded = true
-                flipping = true
-                activeSeen = false
-                dispatchedAt = System.currentTimeMillis()
-                client.send(Cmd.setCoex(false), ttlMs = 10_000L)
-                val t0 = System.currentTimeMillis()
-                sawDownSince = 0L
-                while (System.currentTimeMillis() - t0 < 45_000L) {
-                    val waited = System.currentTimeMillis() - t0
-                    if (statusAt > t0 && sessionOn == true && !coexWantedNow && (sawDownSince >= t0 || waited > 15_000L)) break
-                    client.send(Cmd.status(), ttlMs = 0)
-                    try { Thread.sleep(500) } catch (_: InterruptedException) { break }
-                }
-                try { Thread.sleep(4_000) } catch (_: InterruptedException) { }
-                flipping = false
-
-            } finally { flipping = false }
-        }
+    fun dispatchSend(
+        mac: String, paths: List<String>, urls: List<String>, allowYield: Boolean = true, totalBytes: Long = -1L,
+        onUnreachable: () -> Unit,
+    ) {
+        if (allowYield) stepAsideIfWorth(totalBytes)
         client.send(Cmd.send(mac, paths, urls), ttlMs = 10_000L, onUnreachable)
     }
+
+    /**
+     * With "faster sends" on, decides whether this send is worth moving AirDrop to 149 and pausing Wi-Fi for,
+     * and if so does it, blocking until the session is back up (about 10 s). Worth it only when it helps (Wi-Fi
+     * on a 5 GHz channel other than 149), when the send is large enough to win back the switch (100 MB; at
+     * about 4 MB/s on 2.4 GHz against several times that on 149, smaller sends finish sooner without it, size
+     * unknown counts as large), and when nothing is downloading over Wi-Fi, which the pause would cut off.
+     */
+    fun stepAsideIfWorth(totalBytes: Long) {
+        if (!yieldSends || !coexWantedNow || !yieldHelps()) return
+        val mb = if (totalBytes >= 0) "${totalBytes / 1_000_000} MB" else "size unknown"
+        if (totalBytes in 0 until FAST_SEND_MIN_BYTES) {
+            module.log(android.util.Log.INFO, Module.TAG, "send of $mb stays on 2.4 GHz: too small to be worth the switch", null)
+            return
+        }
+        val rate = wifiRxRate()
+        if (rate >= BUSY_WIFI_BYTES_PER_S) {
+            module.log(android.util.Log.INFO, Module.TAG, "send of $mb stays on 2.4 GHz: Wi-Fi is busy (${rate / 1000} KB/s down)", null)
+            return
+        }
+        try {
+            module.log(android.util.Log.INFO, Module.TAG, "Wi-Fi steps aside for this send ($mb)", null)
+            yielded = true
+            flipping = true
+            activeSeen = false
+            dispatchedAt = System.currentTimeMillis()
+            client.send(Cmd.setCoex(false), ttlMs = 10_000L)
+            val t0 = System.currentTimeMillis()
+            sawDownSince = 0L
+            while (System.currentTimeMillis() - t0 < 45_000L) {
+                val waited = System.currentTimeMillis() - t0
+                if (statusAt > t0 && sessionOn == true && !coexWantedNow && (sawDownSince >= t0 || waited > 15_000L)) break
+                client.send(Cmd.status(), ttlMs = 0)
+                try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+            }
+            // Peers announce themselves again on the new channel; give them a moment before /Discover.
+            try { Thread.sleep(2_500) } catch (_: InterruptedException) { }
+            module.log(android.util.Log.INFO, Module.TAG, "on 5 GHz after ${System.currentTimeMillis() - t0} ms", null)
+        } finally { flipping = false }
+    }
+
+    /** Bytes per second received over anything but mobile data, sampled over 0.7 s. */
+    private fun wifiRxRate(): Long = runCatching {
+        fun rx() = android.net.TrafficStats.getTotalRxBytes() - android.net.TrafficStats.getMobileRxBytes().coerceAtLeast(0)
+        val a = rx()
+        Thread.sleep(700)
+        ((rx() - a).coerceAtLeast(0) * 1000) / 700
+    }.getOrDefault(0L)
+
+    private const val FAST_SEND_MIN_BYTES = 100_000_000L
+    private const val BUSY_WIFI_BYTES_PER_S = 1_000_000L
 
     private fun maybeRestoreCoex() {
         if (!yielded) return
@@ -489,7 +523,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix16-fastsend"
+    private const val BUILD = "fix17-smartsend"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -592,7 +626,7 @@ object Island {
                 failSend(mac, "Nothing to send")
                 return@execute
             }
-            dispatchSend(mac, paths, urls) {
+            dispatchSend(mac, paths, urls, totalBytes = i.getLongExtra("total_bytes", -1L)) {
                 module.log(android.util.Log.WARN, Module.TAG, "send to $mac never reached the daemon", null)
                 failSend(mac, "The AirDrop service is not responding")
             }

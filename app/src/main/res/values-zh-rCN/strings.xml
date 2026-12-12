@@ -194,14 +194,14 @@
     <string name="id_filter_notice">此功能比对联系信息，未验证 Apple 签名。过滤未运行时，任何人都能发送请求。接受前请确认对方身份。</string>
 
     <string name="wifi_title">Wi-Fi 与 AirDrop</string>
-    <string name="wifi_body">AirDrop 始终与 Wi-Fi 并行，不会暂停或拖慢 Wi-Fi。Wi-Fi 使用 5 GHz 时，AirDrop 在 2.4 GHz 待命；其他情况使用 5 GHz 信道 149 全速传输。</string>
+    <string name="wifi_body">AirDrop 与 Wi-Fi 并行，不会拖慢 Wi-Fi。</string>
     <string name="channel_title">AirDrop 信道</string>
     <string name="channel_auto">自动</string>
-    <string name="channel_auto_sub">选择不影响 Wi-Fi 的信道：Wi-Fi 关闭、在 2.4 GHz 或本身就在 149 时用 149；Wi-Fi 在其他 5 GHz 信道时用 6。</string>
+    <string name="channel_auto_sub">自动选择不影响 Wi-Fi 的信道。</string>
     <string name="channel_6">2.4 GHz (6)</string>
-    <string name="channel_6_sub">固定信道 6。黑苹果（Intel 或联发科网卡）找不到这台设备时使用：它的 AirDrop 在未连 Wi-Fi 时，或连在信道 6 的 2.4 GHz 网络时，只在信道 6 监听。速度较慢（约 4 MB/s）。</string>
+    <string name="channel_6_sub">较慢（约 4 MB/s）。黑苹果找不到这台时使用。</string>
     <string name="channel_149">5 GHz (149)</string>
-    <string name="channel_149_sub">固定信道 149，最快。连在信道 149 的 5 GHz 网络上的 Mac 可以找到这台设备。Wi-Fi 在其他 5 GHz 信道时会大幅拖慢 Wi-Fi。</string>
+    <string name="channel_149_sub">最快，但 Wi-Fi 在其他 5 GHz 信道时会被拖慢。</string>
     <string name="name_title">AirDrop 名称</string>
     <string name="name_body">其他人看到的名称：“%1$s”。</string>
     <string name="name_field">对端看到的名字</string>
@@ -217,6 +217,14 @@
     <string name="auto_open_title">自动打开接收的文件</string>
     <string name="auto_open_sub">文件一收到就打开。</string>
     <string name="fast_send_title">发送时加速</string>
-    <string name="fast_send_sub">Wi-Fi 在 149 以外的 5 GHz 信道时，每次发送文件会切到 5 GHz 全速发送，发送期间 Wi-Fi 暂停，发完恢复。发送开始约慢 10 秒。接收不受影响。</string>
+    <string name="fast_send_sub">AirDrop 在 2.4 GHz 待命时，100 MB 以上的发送会切到 5 GHz 全速，期间 Wi-Fi 暂停。正在下载时不切换。</string>
     <string name="fast_send_auto_only">仅在信道设为“自动”时可用。</string>
+    <string name="wifi_none">Wi-Fi：未连接</string>
+    <string name="wifi_on_band">Wi-Fi：%1$s GHz 信道 %2$d</string>
+    <string name="airdrop_on_channel">AirDrop：信道 %1$d（%2$s GHz）</string>
+    <string name="airdrop_not_running">AirDrop：未运行</string>
+    <string name="advice_full">AirDrop 全速运行，Wi-Fi 不受影响。</string>
+    <string name="advice_shared">AirDrop 在 2.4 GHz 待命（约 4 MB/s），让 Wi-Fi 保持速度。想全速又不拖慢 Wi-Fi：把路由器 5 GHz 设为信道 149，或让这台改连 2.4 GHz Wi-Fi。</string>
+    <string name="advice_149_slows">Wi-Fi 在其他 5 GHz 信道，AirDrop 固定 149 会大幅拖慢 Wi-Fi。</string>
+    <string name="advice_pinned_6">AirDrop 固定在 2.4 GHz（约 4 MB/s）。</string>
 </resources>

@@ -41,3 +41,20 @@ class SaveDirsTest {
         assertNull(SaveDirs.relative("/data/local/tmp/x"))
     }
 }
+
+class WifiBandTest {
+    @Test fun channels() {
+        assertEquals(6, WifiBand.channelOf(2437))
+        assertEquals(36, WifiBand.channelOf(5180))
+        assertEquals(149, WifiBand.channelOf(5745))
+        assertEquals(0, WifiBand.channelOf(0))
+    }
+
+    @Test fun fits() {
+        assertEquals(WifiBand.Fit.Full, WifiBand.fit(0))
+        assertEquals(WifiBand.Fit.Full, WifiBand.fit(2437))
+        assertEquals(WifiBand.Fit.Full, WifiBand.fit(5745))
+        assertEquals(WifiBand.Fit.Shared, WifiBand.fit(5180))
+        assertEquals(WifiBand.Fit.Shared, WifiBand.fit(5500))
+    }
+}
