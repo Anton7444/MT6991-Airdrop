@@ -192,6 +192,8 @@ object Hub {
     private val nameWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "airdrop-name").apply { isDaemon = true } }
 
     private fun rootSetup() {
+        // First, before the stack starts again and adds to its logs.
+        runCatching { RadioInstaller.snapshotReboot() }.onSuccess { if (it.startsWith("saved")) DiagLog.i(TAG, "new boot: reboot record $it") }
         // In this order: the foreground-service type depends on the Bluetooth permission, and a start
         // refused in the background is allowed once the app is exempt.
         runCatching { BleWakeAdvertiser.ensurePermissions(ctx) }

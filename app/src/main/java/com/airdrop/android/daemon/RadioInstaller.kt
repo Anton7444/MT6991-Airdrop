@@ -292,6 +292,54 @@ object RadioInstaller {
     /** Runs [cmd] as root for the report; empty when root does not answer. */
     internal fun rootOutput(cmd: String, timeoutSec: Long = 20): String = su(cmd, timeoutSec)
 
+    private const val REBOOTS = "/data/adb/owly/reboots"
+
+    /**
+     * Once per boot, the first time root works: saves why the device last restarted and what the radio was
+     * doing just before. With root that comes and goes (a root that has to be taken again after every boot,
+     * and whose own attempts can crash the device), the moment of the crash is never seen live; this record
+     * is taken before the stack starts again, so the logs still end where the last boot with the stack
+     * running ended. pstore holds the last kernel messages of the boot before this one (a panic's call
+     * trace names the driver); a crash of a root attempt overwrites it, which its trace shows too.
+     */
+    fun snapshotReboot(): String = su(
+        """
+        R=$REBOOTS; S=/data/adb/owly
+        bid=${'$'}(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+        [ -n "${'$'}bid" ] || exit 0
+        [ "${'$'}bid" = "${'$'}(cat ${'$'}R/boot-id 2>/dev/null)" ] && { echo same; exit 0; }
+        mkdir -p ${'$'}R; echo "${'$'}bid" > ${'$'}R/boot-id
+        out=${'$'}R/${'$'}(date +%Y%m%d-%H%M%S).txt
+        {
+          echo "recorded: ${'$'}(date '+%Y-%m-%d %H:%M:%S %z'), up ${'$'}(cut -d' ' -f1 /proc/uptime) s"
+          for p in sys.boot.reason sys.boot.reason.last ro.boot.bootreason persist.sys.boot.reason; do echo "${'$'}p=${'$'}(getprop ${'$'}p)"; done
+          echo "--- previous boot: watchdog log (modified ${'$'}(date -r ${'$'}S/stack/watch.log '+%m-%d %H:%M:%S' 2>/dev/null))"
+          tail -n 25 ${'$'}S/stack/watch.log 2>/dev/null
+          echo "--- previous boot: daemon log (modified ${'$'}(date -r ${'$'}S/daemon.log '+%m-%d %H:%M:%S' 2>/dev/null))"
+          tail -c 200000 ${'$'}S/daemon.log 2>/dev/null | grep -a STATS | tail -n 1
+          tail -c 200000 ${'$'}S/daemon.log 2>/dev/null | grep -a -v STATS | tail -n 25
+          ls -l /sys/fs/pstore 2>/dev/null
+          for f in /sys/fs/pstore/console-ramoops* /sys/fs/pstore/dmesg-ramoops* /proc/last_kmsg; do
+            [ -r "${'$'}f" ] || continue
+            echo "--- ${'$'}f: matches"
+            grep -a -i -E 'panic|oops|BUG:|Unable to handle|Call trace|watchdog|owly|wonder|awdl|coex|reboot' "${'$'}f" | tail -n 80
+            echo "--- ${'$'}f: end"
+            tail -c 6000 "${'$'}f"
+          done
+        } > "${'$'}out" 2>&1
+        ls -t ${'$'}R/*.txt 2>/dev/null | tail -n +9 | while read f; do rm -f "${'$'}f"; done
+        echo "saved ${'$'}out"
+        """.trimIndent(),
+        20,
+    ).trim()
+
+    /** The saved reboot records, newest first, for the report. */
+    fun rebootRecords(): String = su(
+        "echo \"boot now: up \$(cut -d' ' -f1 /proc/uptime) s, reason=\$(getprop sys.boot.reason)\"; " +
+            "for f in \$(ls -t $REBOOTS/*.txt 2>/dev/null | head -n 3); do echo \"===== \$f\"; cat \"\$f\"; done",
+        20,
+    ).ifBlank { "(none saved)" }
+
     private fun responsive(): Boolean {
         val reply = java.util.concurrent.CountDownLatch(1)
         val probe = DaemonClient({}, { if (it is Event.Status) reply.countDown() })

@@ -85,23 +85,7 @@ object Diagnostics {
                 appendLine(runCatching { File(ctx.filesDir, "airid-proxy.log").readLines().takeLast(80).joinToString("\n") }.getOrDefault("(none)"))
             }
             section("Service") { appendLine(RadioInstaller.log()) }
-            section("Last reboot") {
-                // Why the device last restarted. A kernel panic leaves its last kernel messages in pstore,
-                // which survives a warm reboot; the panic's call trace names the driver that caused it.
-                appendLine(
-                    RadioInstaller.rootOutput(
-                        "echo \"uptime: \$(cut -d' ' -f1 /proc/uptime) s\"; " +
-                            "for p in sys.boot.reason sys.boot.reason.last ro.boot.bootreason persist.sys.boot.reason; do " +
-                            "echo \"\$p=\$(getprop \$p)\"; done; " +
-                            "ls -l /sys/fs/pstore 2>/dev/null; " +
-                            "for f in /sys/fs/pstore/console-ramoops* /sys/fs/pstore/dmesg-ramoops* /proc/last_kmsg; do " +
-                            "[ -r \"\$f\" ] || continue; echo \"--- \$f\"; " +
-                            "grep -a -i -E 'panic|oops|BUG:|Unable to handle|Call trace|watchdog|owly|wonder|awdl|coex|reboot' \"\$f\" | tail -n 80; " +
-                            "echo '--- tail'; tail -c 6000 \"\$f\"; done",
-                        20,
-                    ).ifBlank { "(not readable)" },
-                )
-            }
+            section("Reboots") { appendLine(RadioInstaller.rebootRecords()) }
             section("Share app module (LSPosed log)") {
                 appendLine(
                     RadioInstaller.rootOutput(
