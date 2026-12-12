@@ -306,7 +306,7 @@ fun StatusCard(connected: Boolean, status: Event.Status) {
     LaunchedEffect(Unit) { bundledRadio = withContext(Dispatchers.IO) { RadioInstaller.bundledVersion(ctx) } }
     val installedRadio = moduleVersion ?: status.version
     val radioOutdated = connected && bundledRadio != null && installedRadio.isNotBlank() && installedRadio != bundledRadio
-    val kernelOk = RadioInstaller.matchesKernelRelease(kernel)
+    val kernelOk = kernel.startsWith("6.6.118")
     val live = tick
     val granted = android.content.pm.PackageManager.PERMISSION_GRANTED
     val btGranted = live >= 0 && (

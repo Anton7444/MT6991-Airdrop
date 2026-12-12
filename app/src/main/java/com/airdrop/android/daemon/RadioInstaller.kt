@@ -26,11 +26,6 @@ object RadioInstaller {
 
     internal fun assetForModel(model: String): String? = if (isMt6991(model)) "radio-mt6991.zip" else null
 
-    // Match the GKI release and page-size tag. OEM build IDs differ across OTAs.
-    internal fun matchesKernelRelease(release: String): Boolean =
-        release.startsWith("6.6.118-android15-8-") && release.endsWith("-4k") &&
-            release.length > "6.6.118-android15-8--4k".length
-
     fun hasRoot(): Boolean = su("id", 20).contains("uid=0")
 
     data class Lsposed(val dbFound: Boolean, val known: Boolean, val enabled: Boolean, val scoped: Boolean)
@@ -101,7 +96,6 @@ object RadioInstaller {
 
     @Synchronized
     fun uninstall(ctx: Context): String? {
-        if (ctx.getSystemService(android.os.UserManager::class.java)?.isSystemUser != true) return "Only the owner can remove the radio"
         if (!hasRoot()) return "no root"
         val script = File(ctx.cacheDir, "airdrop-uninstall.sh")
         return try {
@@ -129,8 +123,6 @@ object RadioInstaller {
     }
 
     private fun installLocked(ctx: Context): Failure? {
-        if (ctx.getSystemService(android.os.UserManager::class.java)?.isSystemUser != true)
-            return Failure.Unpack("Install from the device owner profile")
         val asset = assetForModel(android.os.Build.MODEL) ?: return Failure.UnsupportedDevice
         if (!hasRoot()) return Failure.NoRoot
         if (su("[ -d $LEGACY_MODULE ] && echo PRESENT", 20).contains("PRESENT")) return Failure.ExistingModule
@@ -155,7 +147,7 @@ object RadioInstaller {
             } else {
                 prefs.edit().putBoolean(KEY_OURS, true).apply()
                 start(enableAirDrop = true)
-                if (responsive()) null else Failure.Unpack("Radio installed but status request timed out")
+                null
             }
         } catch (e: Exception) {
             Failure.Unpack(e.message ?: "Cannot prepare radio installation")

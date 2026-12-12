@@ -680,12 +680,6 @@ object Hub {
         dispatchSend(mac, uris, t, watch)
     }
 
-    private class LowStorage : java.io.IOException()
-
-    private fun checkSpace(bytes: Long) {
-        if (bytes > ctx.cacheDir.usableSpace - 64L * 1024 * 1024) throw LowStorage()
-    }
-
     private fun dispatchSend(mac: String, uris: List<Uri>, t: String, watch: SendWatch) {
         Thread({
             val box = File(ctx.cacheDir, "outgoing/${UUID.randomUUID()}")
@@ -693,18 +687,13 @@ object Hub {
                 val mime = uris.lastOrNull()?.let { runCatching { ctx.contentResolver.getType(it) }.getOrNull() }
                 val staged = uris.mapIndexed { index, uri ->
                     watch.preparation.checkActive()
-                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null, watch.preparation.signal)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val size = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
-                            if (size >= 0 && !cursor.isNull(size)) checkSpace(cursor.getLong(size))
-                            cursor.getString(0)
-                        } else null
+                    val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null, watch.preparation.signal)?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
                     }.orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "shared-file" }
                     val dir = File(box, index.toString()).apply { mkdirs() }
                     val file = File(dir, name)
                     val input = ctx.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
                     watch.preparation.attach(input)
-                    var unchecked = 0L
                     input.use { source -> file.outputStream().use { output ->
                         val buffer = ByteArray(COPY_BUFFER)
                         while (true) {
@@ -712,12 +701,7 @@ object Hub {
                             val count = source.read(buffer)
                             if (count < 0) break
                             watch.preparation.checkActive()
-                            if (unchecked < count) {
-                                checkSpace(count.toLong())
-                                unchecked = 4L * 1024 * 1024
-                            }
                             output.write(buffer, 0, count)
-                            unchecked -= count
                             watch.lastEventAt = android.os.SystemClock.elapsedRealtime()
                         }
                     } }
@@ -751,7 +735,7 @@ object Hub {
                         Log.w(TAG, "could not prepare outgoing files", e)
                         sendWatches.remove(mac)?.preparation?.cancel()
                         stagedOutgoing.remove(mac, box)
-                        _outgoing.update { it + (mac to Outgoing(mac, SendState.Failed, error = ctx.getString(if (e is LowStorage) R.string.err_space else R.string.err_read_file))) }
+                        _outgoing.update { it + (mac to Outgoing(mac, SendState.Failed, error = ctx.getString(R.string.err_read_file))) }
                         sleepReceiver(wakeFor(mac))
                     }
                 }

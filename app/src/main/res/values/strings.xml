@@ -144,7 +144,7 @@
     <string name="status_module_restart">Enabled in LSPosed. Force-stop the share app to load it.</string>
     <string name="status_kernel">Kernel</string>
     <string name="status_kernel_ok">%1$s · kernel version matches</string>
-    <string name="status_kernel_no">%1$s · radio drivers are built for 6.6.118-android15-8-*-4k</string>
+    <string name="status_kernel_no">%1$s · radio drivers are built for 6.6.118</string>
     <string name="status_update">Update</string>
     <string name="update_title">Updates</string>
     <string name="update_current">Version %1$s</string>
@@ -174,7 +174,6 @@
     <string name="log_refresh">Refresh</string>
     <string name="restart_share">Restart OnePlus Share</string>
     <string name="health_outdated">AirDrop service is outdated</string>
-    <string name="err_space">Not enough free space</string>
     <string name="save_report">Save anonymous summary</string>
     <string name="report_saved">Report saved to %1$s</string>
     <string name="report_failed">Could not save the report</string>

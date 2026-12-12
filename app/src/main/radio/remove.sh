@@ -1,18 +1,4 @@
 #!/system/bin/sh
-# A process lock is released automatically on exit. Close fd 9 in child services.
-exec 9>/data/adb/.airdrop-install.lock
-flock -n 9 || { echo 'Radio maintenance busy or flock unavailable'; exit 1; }
-if [ "${1:-}" = gone ]; then
-    APP=com.owly.android
-    missing() {
-    packages=$(pm list packages --user 0 2>&1) || return 1
-    echo "$packages" | grep -Fxq 'package:android' || return 1
-    echo "$packages" | grep -qv '^package:[a-zA-Z0-9_.]*$' && return 1
-    echo "$packages" | grep -Fxq "package:$APP"
-    [ "$?" = 1 ]
-    }
-    missing || exit 1
-fi
 D=/data/adb/o13
 S=/data/adb/owly
 BOOT=/data/adb/service.d/airdrop-radio.sh
@@ -45,14 +31,10 @@ if [ -f "$D/bin/stack.sh" ]; then
     sh "$D/bin/stack.sh" down || { echo 'Radio did not stop; installation retained'; exit 1; }
 fi
 if [ -f "$S/stack/tcp-saved" ]; then
-    restore_failed=0
     while read -r k v; do
-        case "$k:$v" in
-            tcp_slow_start_after_idle:[01]|tcp_no_metrics_save:[01])
-                echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null || restore_failed=1 ;;
-        esac
+        case "$k" in tcp_*) [ -n "$v" ] && echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null ;; esac
     done < "$S/stack/tcp-saved"
-    [ "$restore_failed" = 0 ] && rm -f "$S/stack/tcp-saved"
+    rm -f "$S/stack/tcp-saved"
 fi
 [ -f "$S/wifi-was-on" ] && [ "$(settings get global wifi_on)" != 1 ] && svc wifi enable
 settings put system oshare_state "$orig"

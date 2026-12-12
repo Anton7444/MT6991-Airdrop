@@ -182,13 +182,6 @@ width_name() {
 }
 wanted_width() {
     [ "$mode" = send ] && [ -f "$WIDE" ] && [ "$chan" = 149 ] || { echo 0; return; }
-    # In auto mode probe 40 MHz before 80 MHz, and only on sustained traffic.
-    if [ "$(cat "$WIDE" 2>/dev/null)" = auto ]; then
-        if [ "${wide_windows:-0}" -ge 4 ]; then echo 2
-        elif [ "${wide_windows:-0}" -ge 2 ]; then echo 1
-        else echo 0; fi
-        return
-    fi
     case "$(tr -d ' \t\r\n' < "$WIDE" 2>/dev/null)" in 1) echo 1 ;; *) echo 2 ;; esac
 }
 set_width() {
@@ -307,7 +300,7 @@ judge() {
 }
 
 while :; do
-    t=$(cut -d. -f1 /proc/uptime)
+    t=$(date +%s)
     tick=$((tick + 1))
 
     tx=$(counter tx_bytes); rx=$(counter rx_bytes)
@@ -324,9 +317,7 @@ while :; do
     # The share app reads sent bytes from this setting; keep it fresh while busy.
     [ "$tx_rate" -gt 100000 ] && busy_until=$((t + 10))
     if [ "$t" -lt "$busy_until" ] || [ $((tick % 5)) -eq 0 ]; then
-        if [ "$tx" != "${published_tx:-}" ]; then
-            settings put global airdrop_awdl_tx "$tx" 2>/dev/null && published_tx=$tx
-        fi
+        settings put global airdrop_awdl_tx "$tx" 2>/dev/null
     fi
 
     index=$(cat "$NET/wonder0/ifindex" 2>/dev/null)
@@ -342,12 +333,11 @@ while :; do
         case "$event" in *'session up as'*) session_ok=1 ;; *) session_ok="" ;; esac
     fi
 
-    [ -n "$session_ok" ] && [ "${mode:-}" = send ] || wide_windows=0
     marker_fresh=""
     modified=$(stat -c %Y "$SEND_MARKER" 2>/dev/null)
     case "$modified" in
         ''|*[!0-9]*) ;;
-        *) age=$(($(date +%s) - modified)); [ "$age" -ge 0 ] && [ "$age" -lt 30 ] && marker_fresh=1 ;;
+        *) age=$((t - modified)); [ "$age" -ge 0 ] && [ "$age" -lt 30 ] && marker_fresh=1 ;;
     esac
 
     if [ "$rx_rate" -gt 50000 ] && [ "$rx_rate" -gt $((tx_rate * 3)) ]; then recv_until=$((t + 5)); fi
@@ -389,11 +379,6 @@ while :; do
                         else
                             wide_bad=0
                         fi
-                        if [ "$goodput" -gt $((COLLAPSE * 2)) ]; then
-                            wide_windows=$((${wide_windows:-0} + 1))
-                        else
-                            wide_windows=0
-                        fi
                         judge "$goodput"
                     fi
                 fi
@@ -424,5 +409,5 @@ while :; do
         tail -n 400 "$OUT" > "$OUT.tmp" 2>/dev/null && cat "$OUT.tmp" > "$OUT"
         rm -f "$OUT.tmp"
     fi
-    if [ -z "$index" ]; then sleep 5; else sleep 1; fi
+    sleep 1
 done

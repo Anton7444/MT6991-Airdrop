@@ -1,9 +1,4 @@
 #!/system/bin/sh
-release=$(uname -r)
-case "$release" in
-    6.6.118-android15-8-?*-4k) ;;
-    *) echo "Unsupported kernel $release. Expected 6.6.118-android15-8 with a 4k build"; exit 2 ;;
-esac
 cd "${0%/*}" || exit 1
 MODDIR=$PWD
 # Leave the cgroups of whatever started us (the app's root shell, when it is the
