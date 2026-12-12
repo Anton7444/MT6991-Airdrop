@@ -113,7 +113,10 @@ fun ServiceLogScreen(onClose: () -> Unit) {
 
     LaunchedEffect(round) {
         loading = true
-        raw = withContext(Dispatchers.IO) { RadioInstaller.log() }
+        // The whole report: the service part alone has nothing on sends from the app or the share panel.
+        raw = withContext(Dispatchers.IO) {
+            runCatching { com.airdrop.android.daemon.Diagnostics.build(context) }.getOrElse { RadioInstaller.log() }
+        }
         loading = false
     }
     val sections = remember(raw) { raw?.let(::parseLog).orEmpty() }

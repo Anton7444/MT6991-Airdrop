@@ -1154,6 +1154,7 @@ object Hub {
                 else Outgoing(mac, state, if (sent > 0) sent else before.sent, if (total > 0) total else before.total, error, speed)
             _outgoing.update { it + (mac to result) }
             stats.send(mac, result, "identity")
+            if (state == SendState.Failed) DiagLog.w(TAG, "Apple ID send to ${Redact.mac(mac)} failed: ${error.ifBlank { "no reason given" }}")
             if (!result.active) {
                 meters.remove("out:$mac")
                 sendWatches.remove(mac)
@@ -1179,6 +1180,7 @@ object Hub {
             cancelledAt.remove(mac)
             panelMacs[mac] = Outgoing(mac, SendState.Asking)
             if (target == null) {
+                DiagLog.w(TAG, "share panel send to ${Redact.mac(mac)}: the Apple ID search does not list this device now")
                 val failed = Outgoing(mac, SendState.Failed, error = ctx.getString(R.string.id_err_not_listening))
                 _outgoing.update { it + (mac to failed) }
                 // The same failure twice in a row is an equal value, which the flow does not emit again:

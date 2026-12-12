@@ -595,7 +595,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix23-stable"
+    private const val BUILD = "fix24-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 

@@ -309,7 +309,11 @@ object SharePanel {
                             SendState.Delivered -> own("main_oshare_state_succes", "Sent")
                             SendState.Declined -> own("main_oshare_state_reject", "Declined")
                             SendState.Cancelled -> own("main_oshare_state_cancel", "Cancelled")
-                            SendState.Failed -> own("base_oshare_state_transit_failed", "Failed")
+                            // Say why: "Failed" alone gives the user nothing to act on.
+                            SendState.Failed -> event.out.error.takeIf { it.isNotBlank() } ?: own("base_oshare_state_transit_failed", "Failed")
+                        }
+                        if (event.out.state == SendState.Failed) {
+                            module.log(Log.WARN, Module.TAG, "panel send to ${com.airdrop.android.daemon.Redact.mac(event.out.mac)} failed: ${event.out.error.ifBlank { "no reason given" }}", null)
                         }
                         val sig = "${event.out.state}:$pct"
                         if (lastSig[key] != sig) { lastSig[key] = sig; show(key, name, phase, pct) }
@@ -356,6 +360,7 @@ object SharePanel {
         // Read here, on the main thread that rebuilds it; the worker below must not touch the set.
         val viaIdentity = key in identityKeys
         if (viaIdentity) identitySends += key else identitySends -= key
+        module.log(Log.INFO, Module.TAG, "panel send to ${com.airdrop.android.daemon.Redact.mac(key.removePrefix(PREFIX))} via ${if (viaIdentity) "the Apple ID (app)" else "the daemon"}", null)
         val box = File(app.cacheDir, "owly-send/${UUID.randomUUID()}")
         outgoing[key] = box; BleWakeAdvertiser.start("panel", 300_000); show(key, "TRANSIT_WAIT", "Preparing", 0)
         files.execute {
@@ -477,6 +482,7 @@ object SharePanel {
 
     private fun failed(key: String, box: File, reason: String) {
         if (outgoing[key] != box) return
+        module.log(Log.WARN, Module.TAG, "panel send to ${com.airdrop.android.daemon.Redact.mac(key.removePrefix(PREFIX))} failed: $reason", null)
         identitySends.remove(key)
         preparing.remove(key)?.cancel()
         outgoing.remove(key)
