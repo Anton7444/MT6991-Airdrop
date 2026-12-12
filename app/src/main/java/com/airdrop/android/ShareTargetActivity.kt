@@ -137,6 +137,7 @@ class ShareTargetActivity : ComponentActivity() {
 
     override fun onDestroy() {
         Hub.sleepReceiver(WAKE)
+        if (!isChangingConfigurations) com.airdrop.android.daemon.AppleIdentity.stopSearch()
         super.onDestroy()
     }
 

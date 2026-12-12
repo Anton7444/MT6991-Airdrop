@@ -14,8 +14,8 @@ android {
         applicationId = "com.owly.android"
         minSdk = 31
         targetSdk = 35
-        versionCode = 111
-        versionName = "1.0.11-mt6991"
+        versionCode = 112
+        versionName = "1.0.12-mt6991"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -33,7 +33,7 @@ android {
     buildFeatures { compose = true; buildConfig = true }
 
     packaging {
-        jniLibs { useLegacyPackaging = true }
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libairid.so" }
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
     androidResources { noCompress += "zip" }

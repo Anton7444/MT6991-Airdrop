@@ -47,6 +47,7 @@ object Hub {
     private val _peers = MutableStateFlow<List<Peer>>(emptyList())
     val peers: StateFlow<List<Peer>> = _peers
 
+    @Volatile private var daemonPeers: List<Peer> = emptyList()
     private val stagedOutgoing = ConcurrentHashMap<String, File>()
     private var lastFastMarkerUpdate = 0L
     private val _outgoing = MutableStateFlow<Map<String, Outgoing>>(emptyMap())
@@ -110,11 +111,13 @@ object Hub {
 
     fun uninstallService(onDone: (String?) -> Unit) {
         Thread({
+            AppleIdentity.stopSearch()
+            AppleIdentity.syncProxy(false)
             val err = RadioInstaller.uninstall(ctx)
             if (err == null) {
                 _airdrop.value = false
                 _discovering.value = false
-                _peers.value = emptyList()
+                setDaemonPeers(emptyList())
                 _status.value = Event.Status()
                 syncKeepAlive()
                 checkHealthNow()
@@ -219,6 +222,7 @@ object Hub {
         }
         _airdrop.value = prefs.getBoolean(AIRDROP_KEY, false)
         if (RadioInstaller.isMt6991()) fastSendMarker().delete()
+        AppleIdentity.init(ctx)
         BleWakeAdvertiser.attach(ctx)
         Notifier.init(ctx)
         Thread({
@@ -233,6 +237,7 @@ object Hub {
         }, "airdrop-setup").start()
         refreshRoot()
         refreshLsposed()
+        policyScope.launch { AppleIdentity.targets.collect { publishPeers() } }
         client.start()
         cleanStaleStaging()
         Thread {
@@ -280,6 +285,7 @@ object Hub {
     private fun healthPass() {
         val root = _rootOk.value.takeIf { it == true } ?: RadioInstaller.hasRoot().also { _rootOk.value = it }
         if (!root) { _health.value = Health.NoRoot; return }
+        runCatching { AppleIdentity.syncProxy(_airdrop.value) }.onFailure { Log.w(TAG, "identity filter unavailable") }
 
         if (!prefs.getBoolean("radio_installed", false)) {
             // Installed by an older build, or app data was cleared: the radio is there, the flag is not.
@@ -416,6 +422,7 @@ object Hub {
     private class SendWatch(
         @Volatile var lastEventAt: Long, @Volatile var acked: Boolean = false,
         val preparation: SendPreparation = SendPreparation(),
+        val identity: AppleIdentity.Target? = null,
     )
     private val sendWatches = ConcurrentHashMap<String, SendWatch>()
 
@@ -475,8 +482,7 @@ object Hub {
     @Synchronized private fun failSend(mac: String, why: String) {
         Log.w(TAG, "send to $mac failed: $why")
         cancelledAt[mac] = android.os.SystemClock.elapsedRealtime()
-        sendWatches.remove(mac)?.preparation?.cancel()
-        askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
+        cancelWork(mac)
         BleWakeAdvertiser.stop(wakeFor(mac))
         stagedOutgoing.remove(mac)?.deleteRecursively()
         _outgoing.update { it + (mac to Outgoing(mac, SendState.Failed, error = why)) }
@@ -558,14 +564,30 @@ object Hub {
 
     private const val DISCOVER_GAP_MS = 20_000L
 
+    private fun setDaemonPeers(list: List<Peer>) {
+        daemonPeers = list
+        publishPeers()
+    }
+
+    /** The service's devices, plus those only the imported identity can see (Contacts Only). */
+    @Synchronized private fun publishPeers() {
+        val known = daemonPeers.mapTo(HashSet()) { it.mac.lowercase() }
+        _peers.value = daemonPeers + AppleIdentity.targets.value.filter { it.mac !in known }.map { Peer(it.mac, it.name, "") }
+    }
+
+    private fun identityTarget(mac: String) =
+        if (daemonPeers.any { it.mac.equals(mac, ignoreCase = true) }) null
+        else AppleIdentity.targets.value.firstOrNull { it.mac == mac }
+
     fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
+        if (on) AppleIdentity.search() else AppleIdentity.stopSearch()
         if (on) wakeReceiver(wake) else sleepReceiver(wake)
         val now = android.os.SystemClock.elapsedRealtime()
         if (on == lastDiscoverOn && now - lastDiscoverAt < DISCOVER_GAP_MS) return
         lastDiscoverAt = now
         lastDiscoverOn = on
         _discovering.value = on
-        if (!on) _peers.value = emptyList()
+        if (!on) setDaemonPeers(emptyList())
         askDiscover(on)
     }
 
@@ -638,10 +660,16 @@ object Hub {
 
     private val cancelledAt = ConcurrentHashMap<String, Long>()
 
+    private fun cancelWork(mac: String) {
+        val watch = sendWatches.remove(mac)
+        watch?.preparation?.cancel()
+        if (watch?.identity != null) AppleIdentity.cancel(mac)
+        else askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
+    }
+
     @Synchronized fun cancel(mac: String) {
-        sendWatches.remove(mac)?.preparation?.cancel()
+        cancelWork(mac)
         BleWakeAdvertiser.stop(wakeFor(mac))
-        askModule(Intent().putExtra("cmd", "cancel").putExtra("mac", mac))
         cancelledAt[mac] = android.os.SystemClock.elapsedRealtime()
         _outgoing.update { m -> if (m[mac]?.active == true) m + (mac to Outgoing(mac, SendState.Cancelled)) else m }
         stagedOutgoing.remove(mac)?.deleteRecursively()
@@ -675,7 +703,7 @@ object Hub {
         }
         _outgoing.update { it + (mac to Outgoing(mac, SendState.Asking)) }
         wakeReceiver(wakeFor(mac))
-        val watch = SendWatch(android.os.SystemClock.elapsedRealtime())
+        val watch = SendWatch(android.os.SystemClock.elapsedRealtime(), identity = identityTarget(mac))
         sendWatches[mac] = watch
         dispatchSend(mac, uris, t, watch)
     }
@@ -685,7 +713,7 @@ object Hub {
             val box = File(ctx.cacheDir, "outgoing/${UUID.randomUUID()}")
             try {
                 val mime = uris.lastOrNull()?.let { runCatching { ctx.contentResolver.getType(it) }.getOrNull() }
-                val staged = uris.mapIndexed { index, uri ->
+                val files = uris.mapIndexed { index, uri ->
                     watch.preparation.checkActive()
                     val name = ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null, watch.preparation.signal)?.use { cursor ->
                         if (cursor.moveToFirst()) cursor.getString(0) else null
@@ -696,8 +724,47 @@ object Hub {
                     watch.preparation.copy(input, file) {
                         watch.lastEventAt = android.os.SystemClock.elapsedRealtime()
                     }
-                    FileProvider.getUriForFile(ctx, "${ctx.packageName}.sharefiles", file)
+                    file
                 }
+                if (watch.identity != null) {
+                    try {
+                        val items = files.map { it.path }.toMutableList()
+                        if (t.isNotEmpty()) {
+                            if (items.isEmpty() && isWebUrl(t)) items.add(t)
+                            else items.add(File(box.apply { mkdirs() }, "text.txt").apply { writeText(t) }.path)
+                        }
+                        synchronized(this@Hub) {
+                            if (sendWatches[mac] !== watch) return@Thread
+                            watch.preparation.dispatch(android.os.SystemClock.elapsedRealtime()) {
+                                watch.lastEventAt = watch.preparation.dispatchedAt!!
+                                watch.acked = true
+                                _sent.update { m -> m[mac]?.let { m + (mac to it.copy(mime = mime)) } ?: m }
+                            }
+                        }
+                        watch.preparation.checkActive()
+                        AppleIdentity.send(watch.identity, items, { watch.preparation.cancelled }) { state, sent, total, error ->
+                            synchronized(this@Hub) {
+                                if (sendWatches[mac] !== watch) return@synchronized
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                lastOutgoingAt = now
+                                watch.lastEventAt = now
+                                val speed = if (state == SendState.Sending) meter("out:$mac").update(now, sent) else 0L
+                                val result = Outgoing(mac, state, sent, total, error, speed)
+                                _outgoing.update { it + (mac to result) }
+                                if (!result.active) {
+                                    meters.remove("out:$mac")
+                                    sendWatches.remove(mac)
+                                    sleepReceiver(wakeFor(mac))
+                                }
+                                updateFastSendMarker()
+                            }
+                        }
+                    } finally {
+                        box.deleteRecursively()
+                    }
+                    return@Thread
+                }
+                val staged = files.map { FileProvider.getUriForFile(ctx, "${ctx.packageName}.sharefiles", it) }
                 val i = Intent().putExtra("cmd", "send").putExtra("mac", mac).putExtra("text", t)
                 if (staged.isNotEmpty()) {
                     staged.forEach { ctx.grantUriPermission(Ipc.SHARE_PKG, it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -764,7 +831,7 @@ object Hub {
             lastSeenAt = android.os.SystemClock.elapsedRealtime()
             markRadioInstalled()
             pushPolicy()
-            if (_discovering.value) askDiscover(true)
+            if (_discovering.value) { AppleIdentity.search(); askDiscover(true) }
         } else policyScope.launch {
             // A dropped connection is retried at once; only report the radio gone if that did not work.
             delay(DISCONNECT_GRACE_MS)
@@ -772,7 +839,7 @@ object Hub {
             _connected.value = false
             // Nothing below is known any more; showing the last answer would claim a radio that may be gone.
             _status.value = Event.Status()
-            _peers.value = emptyList()
+            setDaemonPeers(emptyList())
             modeOddSince = 0L
         }
     }
@@ -847,12 +914,13 @@ object Hub {
         lastSeenAt = android.os.SystemClock.elapsedRealtime()
         when (e) {
             is Event.Peers -> {
-                if (e.peers.size != _peers.value.size || e.peers != _peers.value) {
+                if (e.peers != daemonPeers) {
                     Log.i(TAG, "device list: ${e.peers.size} near: " + e.peers.joinToString { "${it.name}/${it.mac}/${it.model}" })
                 }
-                _peers.value = e.peers
+                setDaemonPeers(e.peers)
             }
             is Event.Transfer -> synchronized(this) {
+                if (sendWatches[e.out.mac]?.identity != null) return
                 if (cancelledAt.containsKey(e.out.mac) && !sendWatches.containsKey(e.out.mac)) return
                 if (sendWatches[e.out.mac]?.preparation?.dispatchedAt == null && sendWatches.containsKey(e.out.mac)) return
                 val before = _outgoing.value[e.out.mac]

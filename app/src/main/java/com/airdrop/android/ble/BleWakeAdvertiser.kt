@@ -15,6 +15,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.TimeUnit
+import com.airdrop.android.daemon.AppleIdentity
 import kotlin.random.Random
 
 object BleWakeAdvertiser {
@@ -66,8 +67,14 @@ object BleWakeAdvertiser {
         p[2] = VERSION_3.toByte()
         Random.nextBytes(p, 3, 6)
         p[6] = 0; p[7] = 0; p[8] = 0
-        p[9] = VERSION_3_MARKER.toByte()
-        for (i in 10..19) p[i] = 0
+        val hashes = AppleIdentity.bleHashes
+        if (hashes != null && hashes.length == 16) {
+            // With an imported identity: a Contacts Only device wakes only for hashes it knows.
+            p[10] = VERSION_3_MARKER.toByte()
+            for (i in 0 until 8) p[11 + i] = hashes.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        } else {
+            p[9] = VERSION_3_MARKER.toByte()
+        }
         return p
     }
 

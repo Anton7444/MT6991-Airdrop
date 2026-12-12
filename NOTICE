@@ -10,3 +10,8 @@ Third-party components in app/src/main/assets/radio-mt6991.zip:
 - Shell scripts in the radio package (stack.sh, owly-watch.sh and helpers) descend from the OPAirDrop and Owly packaging, GPL-3.0-only, modified for MT6991. Source: https://github.com/Weverses/OPAirDrop
 
 Redistribute with this attribution intact.
+
+Optional Apple identity helper (sender/airid) and vendored owly-airdrop 0.4.2
+are declared MIT in their Cargo manifests. See sender/owly-airdrop/LICENSE.
+The Mac identity and vCard workflow references NekoDrop
+(https://github.com/zheznanohana/nekodrop). No Windows sign-in runtime is bundled.

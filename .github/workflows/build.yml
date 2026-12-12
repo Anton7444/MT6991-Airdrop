@@ -68,11 +68,23 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Build and test the arm64 Apple identity helper
+        run: |
+          rustup target add aarch64-unknown-linux-musl
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          cargo test --locked --manifest-path sender/Cargo.toml
+          bash sender/build.sh
+
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug
+
+      - name: Verify packaged identity helper
+        run: |
+          unzip -p app/build/outputs/apk/debug/app-debug.apk lib/arm64-v8a/libairid.so | cmp - app/src/main/jniLibs/arm64-v8a/libairid.so
 
       - name: Upload test reports
         if: failure()

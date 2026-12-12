@@ -1,0 +1,31 @@
+[package]
+name = "airid"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+owly-airdrop = { path = "owly-airdrop", features = ["mdns"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time", "io-util"] }
+rsa = { version = "0.9", features = ["pem"] }
+pkcs8 = { version = "0.10", features = ["encryption", "pem", "3des"] }
+pkcs5 = { version = "0.7", features = ["3des"] }
+x509-cert = { version = "0.2", features = ["pem"] }
+md-5 = "0.10"
+aes = "0.8"
+des = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+base64 = "0.22"
+getrandom = "0.3"
+libc = "0.2"
+sha2 = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[workspace]
+
+[profile.release]
+strip = true
+lto = true
+opt-level = "s"

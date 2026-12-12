@@ -737,6 +737,8 @@ fun SettingsScreen(padding: PaddingValues) {
         ) {
             RadioCard(advanced = true)
 
+            IdentityCard()
+
             val policy by Hub.policy.collectAsStateWithLifecycle()
             SettingsCard(
                 icon = Icons.Rounded.Wifi,

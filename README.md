@@ -45,3 +45,22 @@ Android SDK 36, JDK 17, Gradle 8.13. `app/src/main/radio/package-mt6991.py` rebu
 GPL-3.0, see `LICENSE`. The radio package contains third-party components under their own licenses, listed in `NOTICE`.
 
 This software loads kernel modules and modifies system settings as root. Use it at your own risk.
+
+## Optional Apple identity (experimental)
+
+Settings accepts your own Mac-exported certificate.pem, key.pem and validation_record.cms.
+Use the key password only. Never commit the export. Import a vCard to replace the
+local contact hash list. The filter compares sender data without authenticating
+the Apple signature. If the filter is inactive, normal requests can still arrive.
+Verify who sent a request before accepting. The decrypted key lives in private
+app storage, accessible to root. See README.zh-TW.md for the full workflow.
+
+For a local build with contacts, install Rust stable and gcc-aarch64-linux-gnu on Linux.
+Run these commands from the repository root before building the APK.
+
+    rustup target add aarch64-unknown-linux-musl
+    cargo test --locked --manifest-path sender/Cargo.toml
+    bash sender/build.sh
+    ./gradlew testDebugUnitTest assembleDebug
+
+GitHub Actions builds the helper and compares the packaged arm64 executable with its build output.
