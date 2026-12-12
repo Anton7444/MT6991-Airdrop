@@ -14,7 +14,7 @@ mkdir -p "$S" "$STACK" /data/etc
 [ -f /data/etc/drivers.toml ] || cp -f "$MODDIR/etc/drivers.toml" /data/etc/drivers.toml
 
 chmod 700 "$MODDIR/owly" 2>/dev/null
-chmod 700 "$MODDIR/profiles/6/owly" 2>/dev/null
+chmod 700 "$MODDIR/profiles/"*/owly 2>/dev/null
 chmod 700 "$MODDIR/bin/"*.sh 2>/dev/null
 chmod 700 "$MODDIR/bin/speed-vcmd" 2>/dev/null
 setsid sh "$MODDIR/bin/speed-watch.sh" "$MODDIR" </dev/null >/dev/null 2>&1 &
@@ -40,6 +40,10 @@ if [ -f "$STACK/watch.pid" ] && kill -0 "$(cat "$STACK/watch.pid" 2>/dev/null)" 
 fi
 
 pkill -x owly 2>/dev/null
-sleep 2
+i=0
+while pidof owly >/dev/null 2>&1 && [ "$i" -lt 20 ]; do
+    sleep 0.1 2>/dev/null || sleep 1
+    i=$((i + 1))
+done
 setsid sh "$MODDIR/bin/owly-watch.sh" </dev/null >> "$STACK/watch.log" 2>&1 &
 echo "owly service: stack loaded, watchdog started"

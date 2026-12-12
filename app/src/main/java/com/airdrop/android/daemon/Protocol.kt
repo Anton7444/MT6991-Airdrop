@@ -44,7 +44,7 @@ data class Incoming(
     val singleName: String? get() = if (fileNames.size + urls.size == 1) (fileNames.firstOrNull() ?: urls.firstOrNull()) else null
 }
 
-data class InboxFile(val name: String, val size: Long, val modified: Long)
+data class InboxFile(val name: String, val size: Long, val modified: Long, val dir: String = SaveDirs.STAGING)
 
 sealed interface Event {
     data class Peers(val peers: List<Peer>) : Event
@@ -209,3 +209,6 @@ object Ipc {
     const val EXTRA_NAME = "name"
     const val EXTRA_JSON = "json"
 }
+
+/** A file name that is safe to create: not blank, ".", or "..", which would name a folder instead. */
+fun safeName(name: String): String = name.trim().let { if (it.isEmpty() || it == "." || it == "..") "shared-file" else name }

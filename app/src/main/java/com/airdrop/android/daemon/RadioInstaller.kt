@@ -1,7 +1,6 @@
 package com.airdrop.android.daemon
 
 import android.content.Context
-import android.util.Log
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -58,7 +57,7 @@ object RadioInstaller {
                 "com.airdrop.android.daemon.LsposedSetup grant ${ctx.packageName} ${Ipc.SHARE_PKG} $apk 2>&1",
             30,
         )
-        Log.i(TAG, "LSPosed grant: ${out.trim().lines().lastOrNull().orEmpty()}")
+        DiagLog.i(TAG, "LSPosed grant: ${out.trim().lines().lastOrNull().orEmpty()}")
         if (!out.contains("granted")) return false
         runCatching {
             val c = android.content.ComponentName(ctx, com.airdrop.android.BootReceiver::class.java)
@@ -66,7 +65,7 @@ object RadioInstaller {
             val keep = android.content.pm.PackageManager.DONT_KILL_APP
             pm.setComponentEnabledSetting(c, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, keep)
             pm.setComponentEnabledSetting(c, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, keep)
-        }.onFailure { Log.w(TAG, "could not nudge LSPosed: $it") }
+        }.onFailure { DiagLog.w(TAG, "could not nudge LSPosed: $it") }
         return true
     }
 
@@ -192,7 +191,7 @@ object RadioInstaller {
                 ).joinToString("\n", postfix = "\n"),
             )
             val out = su("nsenter --mount=/proc/1/ns/mnt -- sh ${script.path} $token 2>&1 || sh ${script.path} $token", 20)
-            Log.i(TAG, "bridge token: ${out.lines().lastOrNull { it.isNotBlank() }?.trim() ?: "unchanged"}")
+            DiagLog.i(TAG, "bridge token: ${out.lines().lastOrNull { it.isNotBlank() }?.trim() ?: "unchanged"}")
         } finally {
             script.delete()
         }
@@ -261,6 +260,99 @@ object RadioInstaller {
     fun installedVersion(): String? =
         su("grep ^version= $DIR/module.prop 2>/dev/null", 20).trim().removePrefix("version=").ifEmpty { null }
 
+    /**
+     * Saves the full diagnostic report ([Diagnostics.build]) to Download. Personal details are replaced by
+     * stable tokens before anything is written; see [Redact].
+     */
+    fun saveReport(ctx: Context): String? {
+        val name = "AirDrop-report-${java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())}.txt"
+        val report = Diagnostics.build(ctx)
+        val resolver = ctx.contentResolver
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+        try {
+            checkNotNull(resolver.openOutputStream(uri)).use { it.write(report.toByteArray()) }
+            values.clear()
+            values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            check(resolver.update(uri, values, null, null) == 1)
+            return "Download/$name"
+        } catch (e: Exception) {
+            resolver.delete(uri, null, null)
+            return null
+        }
+    }
+
+    /** Whether a fresh client gets a status answer from the daemon within five seconds. */
+    fun daemonResponsive(): Boolean = responsive()
+
+    /** Runs [cmd] as root for the report; empty when root does not answer. */
+    internal fun rootOutput(cmd: String, timeoutSec: Long = 20): String = su(cmd, timeoutSec)
+
+    private const val REBOOTS = "/data/adb/owly/reboots"
+
+    /**
+     * Once per boot, the first time root works: saves why the device last restarted and what the radio was
+     * doing just before. With root that comes and goes (a root that has to be taken again after every boot,
+     * and whose own attempts can crash the device), the moment of the crash is never seen live; this record
+     * is taken before the stack starts again, so the logs still end where the last boot with the stack
+     * running ended. pstore holds the last kernel messages of the boot before this one (a panic's call
+     * trace names the driver); a crash of a root attempt overwrites it, which its trace shows too.
+     */
+    fun snapshotReboot(): String = su(
+        """
+        R=$REBOOTS; S=/data/adb/owly
+        bid=${'$'}(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+        [ -n "${'$'}bid" ] || exit 0
+        [ "${'$'}bid" = "${'$'}(cat ${'$'}R/boot-id 2>/dev/null)" ] && { echo same; exit 0; }
+        mkdir -p ${'$'}R; echo "${'$'}bid" > ${'$'}R/boot-id
+        out=${'$'}R/${'$'}(date +%Y%m%d-%H%M%S).txt
+        {
+          echo "recorded: ${'$'}(date '+%Y-%m-%d %H:%M:%S %z'), up ${'$'}(cut -d' ' -f1 /proc/uptime) s"
+          for p in sys.boot.reason sys.boot.reason.last ro.boot.bootreason persist.sys.boot.reason; do echo "${'$'}p=${'$'}(getprop ${'$'}p)"; done
+          echo "--- previous boot: watchdog log (modified ${'$'}(date -r ${'$'}S/stack/watch.log '+%m-%d %H:%M:%S' 2>/dev/null))"
+          tail -n 25 ${'$'}S/stack/watch.log 2>/dev/null
+          echo "--- previous boot: radio modules unloaded ${'$'}(cut -d' ' -f2 ${'$'}S/stack/reloads 2>/dev/null || echo 0) time(s) (radio log modified ${'$'}(date -r ${'$'}S/stack/radio.log '+%m-%d %H:%M:%S' 2>/dev/null))"
+          tail -n 15 ${'$'}S/stack/radio.log 2>/dev/null
+          echo "--- previous boot: daemon log (modified ${'$'}(date -r ${'$'}S/daemon.log '+%m-%d %H:%M:%S' 2>/dev/null))"
+          tail -c 200000 ${'$'}S/daemon.log 2>/dev/null | grep -a STATS | tail -n 1
+          tail -c 200000 ${'$'}S/daemon.log 2>/dev/null | grep -a -v STATS | tail -n 25
+          ls -l /sys/fs/pstore 2>/dev/null
+          for f in /sys/fs/pstore/console-ramoops* /sys/fs/pstore/dmesg-ramoops* /proc/last_kmsg; do
+            [ -r "${'$'}f" ] || continue
+            echo "--- ${'$'}f: matches"
+            grep -a -i -E 'panic|oops|BUG:|Unable to handle|Call trace|watchdog|owly|wonder|awdl|coex|reboot' "${'$'}f" | tail -n 80
+            echo "--- ${'$'}f: end"
+            tail -c 6000 "${'$'}f"
+          done
+        } > "${'$'}out" 2>&1
+        ls -t ${'$'}R/*.txt 2>/dev/null | tail -n +9 | while read f; do rm -f "${'$'}f"; done
+        echo "saved ${'$'}out"
+        """.trimIndent(),
+        20,
+    ).trim()
+
+    /** The saved reboot records, newest first, for the report. */
+    fun rebootRecords(): String = su(
+        "echo \"boot now: up \$(cut -d' ' -f1 /proc/uptime) s, reason=\$(getprop sys.boot.reason)\"; " +
+            "for f in \$(ls -t $REBOOTS/*.txt 2>/dev/null | head -n 3); do echo \"===== \$f\"; cat \"\$f\"; done",
+        20,
+    ).ifBlank { "(none saved)" }
+
+    private fun responsive(): Boolean {
+        val reply = java.util.concurrent.CountDownLatch(1)
+        val probe = DaemonClient({}, { if (it is Event.Status) reply.countDown() })
+        return try {
+            probe.start()
+            reply.await(5, TimeUnit.SECONDS)
+        } finally {
+            probe.stop()
+        }
+    }
+
     fun log(): String = su(
         "echo '== su'; id; echo; " +
             "echo '== process'; ps -A | grep -E ' owly\$'; echo; " +
@@ -273,9 +365,10 @@ object RadioInstaller {
             "else echo \"NOT RUNNING (pid file: \${w:-none})\"; fi; " +
             "echo \"wifi \$(iw dev wlan0 link 2>/dev/null | grep -E 'freq|signal' | tr '\n' ' ')\"; " +
             "echo \"policy-5ghz \$([ -f /data/adb/owly/policy-5ghz ] && echo yes || echo no) coex-on \$([ -f /data/adb/owly/coex-on ] && echo yes || echo no)\"; echo; " +
-            "echo '== daemon (last stats and events)'; t=\$(tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null); " +
-            "printf '%s\\n' \"\$t\" | grep -a STATS | tail -n 3; printf '%s\\n' \"\$t\" | grep -a -v STATS | tail -n 40; echo; " +
-            "echo '== watchdog'; tail -n 25 /data/adb/owly/stack/watch.log; echo; " +
+            "echo '== daemon (last stats and events)'; " +
+            "tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null | grep -a STATS | tail -n 3; " +
+            "tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null | grep -a -v STATS | tail -n 60; echo; " +
+            "echo '== watchdog'; tail -n 40 /data/adb/owly/stack/watch.log; echo; " +
             "echo '== rate'; tail -n 8 /data/adb/owly/stack/speed-watch.log; echo; " +
             "echo '== files'; ls -la $DIR 2>&1 | head -12; echo; " +
             "for f in $START_LOG /data/adb/owly/stderr.log /data/adb/owly/stack/stack.log; do " +
@@ -292,24 +385,125 @@ object RadioInstaller {
 
     fun viewAsRoot(uri: String, mime: String): Boolean {
         val quoted = uri.replace("'", "'\\''")
-        val out = su("am start -a android.intent.action.VIEW -d '$quoted' -t '$mime'", 20)
-        Log.i(TAG, "opening as root: $uri ($mime) -> ${out.trim().lines().firstOrNull().orEmpty()}")
+        // The type may come from another app's provider: only a plain type/subtype goes into the shell.
+        val type = mime.takeIf { it.matches(Regex("[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_*-]+")) } ?: "*/*"
+        val out = su("am start -a android.intent.action.VIEW -d '$quoted' -t '$type'", 20)
+        DiagLog.i(TAG, "opening as root ($mime) -> ${if (out.contains("Starting:")) "started" else out.trim().lines().firstOrNull().orEmpty().take(60)}")
         return out.contains("Starting:")
     }
 
-    fun showFolderAsRoot(): Boolean {
+    fun showFolderAsRoot(dir: String = SaveDirs.DEFAULT): Boolean {
+        val doc = android.net.Uri.encode("primary:$dir")
         val out = su(
             "am start -n com.android.documentsui/com.android.documentsui.files.FilesActivity " +
                 "-a android.intent.action.VIEW -t vnd.android.document/directory " +
-                "-d 'content://com.android.externalstorage.documents/document/primary%3ADownload%2FOwly'",
+                "-d 'content://com.android.externalstorage.documents/document/${doc.replace("'", "")}'",
             20,
         )
-        Log.i(TAG, "showing the folder as root -> ${out.trim().lines().firstOrNull().orEmpty()}")
+        DiagLog.i(TAG, "showing the folder as root -> ${out.trim().lines().firstOrNull().orEmpty()}")
         return out.contains("Starting:")
     }
 
+    /**
+     * Moves received files out of Download/Owly, each into the folder paired with it (relative to internal
+     * storage), in one root shell. A folder that does not exist is created with the owner, group and mode
+     * of Download, as the storage service expects; a name already taken gets " (2)", " (3)"... Returns the
+     * new path (under /storage/emulated/0) for each file moved, null where a file stayed.
+     */
+    fun moveReceived(moves: List<Pair<String, String>>): List<String?> {
+        if (moves.isEmpty()) return emptyList()
+        fun q(v: String) = "'" + v.replace("'", "'\\''") + "'"
+        val src = "/data/media/0/" + SaveDirs.STAGING + "/"
+        val lines = mutableListOf(
+            "R=/data/media/0; REF=\$R/Download",
+            "own=\$(stat -c %u:%g \$REF); mode=\$(stat -c %a \$REF)",
+            "mkd() { [ -d \"\$1\" ] && return 0; mkd \"\${1%/*}\" || return 1; mkdir \"\$1\" || return 1; chown \$own \"\$1\"; chmod \$mode \"\$1\"; restorecon \"\$1\" 2>/dev/null; return 0; }",
+            "mv1() {",
+            "  f=\$1; d=\$R/\$2; [ -f \"\$f\" ] || { echo 'MV -'; return; }",
+            "  mkd \"\$d\" || { echo 'MV -'; return; }",
+            "  n=\${f##*/}; base=\${n%.*}; ext=\${n##*.}; [ \"\$base\" = \"\$n\" ] && ext='' || ext=.\$ext",
+            "  t=\$d/\$n; i=2; while [ -e \"\$t\" ]; do t=\"\$d/\$base (\$i)\$ext\"; i=\$((i + 1)); done",
+            "  mv \"\$f\" \"\$t\" && echo \"MV \$t\" || echo 'MV -'",
+            "}",
+        )
+        for ((path, dir) in moves) {
+            val rel = SaveDirs.relative(path)
+            val name = rel?.substringAfterLast('/')
+            val ok = rel != null && name != null && rel == SaveDirs.STAGING + "/" + name && SaveDirs.clean(dir) == dir &&
+                name.isNotEmpty() && name != "." && name != ".."
+            lines += if (ok) "mv1 ${q(src + name)} ${q(dir)}" else "echo 'MV -'"
+        }
+        // Not trimmed at the end: a file name may end in spaces.
+        val out = su(lines.joinToString("\n"), 30).lines().map { it.trimStart().removeSuffix("\r") }.filter { it.startsWith("MV ") }
+        return moves.indices.map { i ->
+            out.getOrNull(i)?.removePrefix("MV ")?.takeIf { it.startsWith("/data/media/0/") }
+                ?.replaceFirst("/data/media/0/", "/storage/emulated/0/")
+        }
+    }
+
+    /** [name] as it can be stored for the daemon: no quotes, backslashes or control characters, 63 at most. */
+    fun cleanName(name: String): String = name.replace(Regex("[\\u0000-\\u001f'\"\\\\]"), "").trim().take(63)
+
+    /**
+     * Sets the name AirDrop shows to others. The daemon reads it from global owly_d_name (the radio package
+     * points it there), so the device's own name, used by Bluetooth and the hotspot, stays as it is.
+     */
+    fun setAirDropName(name: String): Boolean {
+        val n = cleanName(name)
+        if (n.isEmpty()) return false
+        val out = su("settings put global owly_d_name '$n' && settings get global owly_d_name", 15)
+        return out.lines().any { it.trim() == n }
+    }
+
+    /**
+     * The Wi-Fi frequency in MHz (0 when not connected) and the channel the AirDrop daemon runs on (6 or 149;
+     * 0 when it is not running), in one root shell.
+     */
+    fun radioChannels(): Pair<Int, Int> {
+        val out = su(
+            "echo \"W \$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ { print int(\$2); exit }')\"; " +
+                "for p in \$(pidof owly); do echo \"E \$(readlink /proc/\$p/exe)\"; done",
+            10,
+        )
+        val wifi = out.lines().firstOrNull { it.startsWith("W ") }?.removePrefix("W ")?.trim()?.toIntOrNull() ?: 0
+        val exes = out.lines().filter { it.startsWith("E ") }.map { it.removePrefix("E ").trim() }
+        val ch = when {
+            exes.any { it.contains("/profiles/6/") } -> 6
+            exes.any { it.endsWith("/owly") } -> 149
+            else -> 0
+        }
+        return wifi to ch
+    }
+
+    /** Stops the daemon; its watchdog starts it again, which rereads its name. */
+    fun restartDaemon() = suDetached("pkill -x owly")
+
     fun fileSize(path: String): Long =
         su("stat -c %s '${path.replace("'", "'\\''")}'", 10).trim().toLongOrNull() ?: -1L
+
+    /** Sizes of [paths] as root sees them, in one shell; -1 for a file root cannot read. */
+    fun fileSizes(paths: List<String>): List<Long> {
+        if (paths.isEmpty()) return emptyList()
+        val list = paths.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
+        val out = su("for f in $list; do if [ -f \"\$f\" ] && [ -r \"\$f\" ]; then echo \"SZ \$(stat -L -c %s \"\$f\")\"; else echo 'SZ -1'; fi; done", 15)
+            .lines().map { it.trim() }.filter { it.startsWith("SZ ") }.map { it.removePrefix("SZ ") }
+        return paths.indices.map { out.getOrNull(it)?.toLongOrNull() ?: -1L }
+    }
+
+    /**
+     * Whether each of [paths] exists, as root sees it; null when root did not answer for all of them, so a
+     * failed or timed-out shell is never mistaken for files that are gone.
+     */
+    fun filesExist(paths: List<String>): List<Boolean>? {
+        if (paths.isEmpty()) return emptyList()
+        val list = paths.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
+        val out = su("for f in $list; do if [ -e \"\$f\" ]; then echo 'EX 1'; else echo 'EX 0'; fi; done; echo EX_END", 15)
+        val lines = out.lines().map { it.trim() }
+        if ("EX_END" !in lines) return null
+        val flags = lines.filter { it == "EX 1" || it == "EX 0" }
+        if (flags.size != paths.size) return null
+        return flags.map { it == "EX 1" }
+    }
 
     fun catTo(path: String, out: java.io.OutputStream): Boolean = try {
         val p = ProcessBuilder("su", "-c", "cat '${path.replace("'", "'\\''")}'").redirectErrorStream(false).start()
@@ -317,7 +511,7 @@ object RadioInstaller {
         p.inputStream.use { it.copyTo(out) }
         if (!p.waitFor(30, TimeUnit.SECONDS)) { p.destroyForcibly(); false } else p.exitValue() == 0
     } catch (t: Throwable) {
-        Log.w(TAG, "cat $path failed: $t"); false
+        DiagLog.w(TAG, "cat ${Redact.file(path.substringAfterLast('/'))} failed: ${t.javaClass.simpleName}"); false
     }
 
     private fun su(cmd: String, timeoutSec: Long): String = try {
@@ -346,6 +540,15 @@ object RadioInstaller {
         suDetached(
             "[ -d /data/adb/owly ] || exit 0; rm -f /data/adb/owly/policy-yield; " +
                 if (stay5Ghz) "[ -f $marker ] || touch $marker" else "rm -f $marker",
+        )
+    }
+
+    /** Pins the AirDrop channel to 6 or 149 for the watchdog, or (null) leaves the choice to it. */
+    fun syncChannelPin(pin: String?) {
+        val f = "/data/adb/owly/channel-pin"
+        suDetached(
+            "[ -d /data/adb/owly ] || exit 0; " +
+                if (pin == "6" || pin == "149") "[ \"\$(cat $f 2>/dev/null)\" = $pin ] || echo $pin > $f" else "rm -f $f",
         )
     }
 

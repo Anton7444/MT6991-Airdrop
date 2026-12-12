@@ -72,6 +72,10 @@ finish() {
         if [ "$STOPPED" = 1 ] && [ -f "$D/service.sh" ]; then start_radio; fi
         echo 'Installation failed; previous installation and boot entry restored where available'
     fi
+    if [ "$COMMITTED" = 1 ]; then
+        # The new installation runs; earlier copies only take space now.
+        rm -rf "$BACKUP" "$BOOT_BACKUP" "$D".old.* "$D".boot-old.* "$D".failed.* 2>/dev/null
+    fi
     rm -rf "$STAGE"
     rm -f "$BOOT_NEW"
     exit "$rc"
@@ -82,6 +86,7 @@ mkdir "$STAGE" || exit 1
 unzip -oq "$ZIP" -d "$STAGE" || exit 1
 [ -f "$STAGE/module.prop" ] && [ -f "$STAGE/service.sh" ] && [ -f "$STAGE/bin/stack.sh" ] && [ -f "$STAGE/owly" ] || exit 1
 chmod 755 "$STAGE/owly" "$STAGE/service.sh" "$STAGE/bin/"* || exit 1
+chmod 755 "$STAGE/profiles/"*/owly 2>/dev/null
 sed -i "s/^country = .*/country = \"$COUNTRY\"/" "$STAGE/etc/radio.toml" || exit 1
 printf '%s\n' "$ORIGINAL" > "$STAGE/share-original" || exit 1
 printf '%s\n' com.owly.android > "$STAGE/.airdrop-owned" || exit 1

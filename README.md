@@ -16,7 +16,8 @@ Requires root with `/data/adb/service.d` boot-script support, and LSPosed. Teste
 
 - A root service in `/data/adb/o13` loads the `wonder` and `mtk_wonder_dev` kernel modules, brings up the AWDL interface and runs the `owly` daemon. A watchdog keeps it healthy; a second script tunes the transmit rate during transfers.
 - The app is also an LSPosed module scoped to the system share app (`com.coloros.oshare`). It adds the AirDrop target to the share panel, shows live activity cards for sending and receiving, and relays real progress.
-- Wi-Fi coexistence is configurable: keep Wi-Fi connected and let AirDrop use a separate channel, or let AirDrop take priority while a transfer runs.
+- By default AirDrop runs beside Wi-Fi without slowing it: with Wi-Fi on a 5 GHz channel other than 149 it waits on 2.4 GHz channel 6, otherwise it uses 5 GHz channel 149. Settings show both channels and can pin AirDrop to one. The optional "Faster sends" moves a send of 100 MB or more to 149 and pauses Wi-Fi until it is done (not while Wi-Fi is in use). If Wi-Fi ends up on 2.4 GHz while its network is also on 5 GHz with a good signal, AirDrop moves to channel 6 and Wi-Fi reconnects once so it gets 5 GHz back.
+- Received files go to `Download/AirDrop`; Settings can send photos and videos and other files to folders of your choice. The AirDrop name can differ from the device name.
 - Removing the app removes the service: the watchdog notices the package is gone and cleans up after 90 seconds. The in-app Remove service button does the same immediately.
 
 ## Install
@@ -40,8 +41,34 @@ Android SDK 36, JDK 17, Gradle 8.13. `app/src/main/radio/package-mt6991.py` rebu
 - `app/src/main/assets/radio-mt6991.zip` – prebuilt radio package
 - `kernel/mtk_wonder_dev` – source of the platform-device shim module
 
+## Reporting a problem
+
+Open the service log (Settings) and tap Share diagnostic report, or Save to put it in Download. The report holds
+the app log, the service and module logs, transfer timings and the device state. Device names, MACs, AWDL
+addresses, emails, phone numbers and file names are replaced by tokens such as `iPhone#1a2b3c`, the same token
+for the same device. Certificates, keys and contact hashes are never included.
+
 ## License
 
 GPL-3.0, see `LICENSE`. The radio package contains third-party components under their own licenses, listed in `NOTICE`.
 
 This software loads kernel modules and modifies system settings as root. Use it at your own risk.
+
+## Optional Apple identity (experimental)
+
+Settings accepts your own Mac-exported certificate.pem, key.pem and validation_record.cms.
+Use the key password only. Never commit the export. Import a vCard to replace the
+local contact hash list. The filter compares sender data without authenticating
+the Apple signature. If the filter is inactive, normal requests can still arrive.
+Verify who sent a request before accepting. The decrypted key lives in private
+app storage, accessible to root. See README.zh-TW.md for the full workflow.
+
+For a local build with contacts, install Rust stable and gcc-aarch64-linux-gnu on Linux.
+Run these commands from the repository root before building the APK.
+
+    rustup target add aarch64-unknown-linux-musl
+    cargo test --locked --manifest-path sender/Cargo.toml
+    bash sender/build.sh
+    ./gradlew testDebugUnitTest assembleDebug
+
+GitHub Actions builds the helper and compares the packaged arm64 executable with its build output.

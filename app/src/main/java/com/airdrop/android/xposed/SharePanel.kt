@@ -13,6 +13,7 @@ import com.airdrop.android.ble.BleWakeAdvertiser
 import com.airdrop.android.daemon.Cmd
 import com.airdrop.android.daemon.DaemonClient
 import com.airdrop.android.daemon.Event
+import com.airdrop.android.daemon.SendPreparation
 import com.airdrop.android.daemon.SendState
 import io.github.libxposed.api.XposedInterface
 import org.luckypray.dexkit.DexKitBridge
@@ -46,11 +47,54 @@ object SharePanel {
         if (id == 0) fallback else if (args.isEmpty()) app.getString(id) else app.getString(id, *args)
     }.getOrDefault(fallback)
     private val outgoing = HashMap<String, File>()
-    private val outgoingAt = HashMap<String, Long>()
-    private const val STALE_SEND_MS = 3 * 60_000L
+    private val preparing = HashMap<String, SendPreparation>() // main thread only
     private val adapters = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     @Volatile private var ready = false
-    private var scanning = false
+    @Volatile private var scanning = false
+    val isScanning get() = scanning
+
+    // main thread only
+    private var daemonList: List<com.airdrop.android.daemon.Peer> = emptyList()
+    private var identityPeers: List<Pair<String, String>> = emptyList()
+    private var absent: Set<String> = emptySet()
+    /** Devices only the app's Apple ID search sees: sends to them go through the app, not the daemon. */
+    private val identityKeys = HashSet<String>()
+    /** Sends going through the app's Apple ID, decided when each started (main thread only). */
+    private val identitySends = HashSet<String>()
+
+    /** From the app: the Contacts Only devices its identity found, and the devices that no longer answer. */
+    fun setIdentity(peers: List<Pair<String, String>>, gone: Set<String>) {
+        if (!ready) return
+        main.post {
+            identityPeers = peers
+            absent = gone.mapTo(HashSet()) { it.lowercase() }
+            rebuild()
+        }
+    }
+
+    /** The panel's AirDrop devices: the daemon's and the identity's, less those that have gone. */
+    private fun rebuild() {
+        val shown = LinkedHashMap<String, String>()
+        for (p in daemonList) if (p.mac.lowercase() !in absent) shown[PREFIX + p.mac] = p.name
+        val daemonKeys = daemonList.mapTo(HashSet()) { (PREFIX + it.mac).lowercase() }
+        identityKeys.clear()
+        for ((mac, name) in identityPeers) {
+            val key = PREFIX + mac
+            if (key.lowercase() in daemonKeys || mac.lowercase() in absent) continue
+            shown[key] = name
+            identityKeys += key
+        }
+        synchronized(peers) {
+            for ((key, name) in shown) {
+                val d = peers.getOrPut(key) { extended.getDeclaredConstructor().apply { isAccessible = true }.newInstance().also {
+                    call(it, "w", key); call(it, "P", key); call(it, "O", 0); call(it, "I", deviceState("IDLE"))
+                } }
+                call(d, "F", name); call(d, "D", System.currentTimeMillis())
+            }
+            peers.keys.removeAll { it !in shown && it !in outgoing }
+        }
+        refresh()
+    }
 
     private class Names(val wrapper: Class<*>, val extended: Class<*>, val manager: Class<*>, val service: Class<*>)
 
@@ -122,7 +166,9 @@ object SharePanel {
             val result = chain.proceed(); synchronized(adapters) { adapters.add(chain.thisObject) }; result
         })
         m.hook(list).intercept(XposedInterface.Hooker { chain ->
-            val original = chain.proceed() as? List<*> ?: emptyList<Any>()
+            val result = chain.proceed()
+            if (Island.nativeReceiving()) return@Hooker result
+            val original = result as? List<*> ?: emptyList<Any>()
             ArrayList(original.filterNotNull().filterNot { key(it).startsWith(PREFIX) }).apply { synchronized(peers) { addAll(peers.values) } }
         })
         m.hook(get).intercept(XposedInterface.Hooker { chain -> synchronized(peers) { peers[chain.getArg(0) as? String] } ?: chain.proceed() })
@@ -140,7 +186,7 @@ object SharePanel {
         })
         m.hook(cancel).intercept(XposedInterface.Hooker { chain ->
             val key = key(chain.getArg(0))
-            if (!key.startsWith(PREFIX)) chain.proceed() else { client.send(Cmd.cancel(key.removePrefix(PREFIX))); null }
+            if (!key.startsWith(PREFIX)) chain.proceed() else { main.post { SharePanel.cancel(key) }; null }
         })
         ready = true
         m.log(Log.INFO, Module.TAG, "OnePlus Share 17.2.36 panel bridge installed", null)
@@ -162,13 +208,34 @@ object SharePanel {
     private fun deviceState(name: String): Any = state.enumConstants.first { (it as Enum<*>).name == name }
     private val renewScan = object : Runnable {
         override fun run() {
-            if (!scanning) return
+            if (!scanning || Island.nativeReceiving()) return
             BleWakeAdvertiser.start("panel", 300_000)
             main.postDelayed(this, 240_000)
         }
     }
+    fun pauseForReceive() {
+        main.post {
+            if (ready && scanning && Island.nativeReceiving()) {
+                main.removeCallbacks(renewScan)
+                client.send(Cmd.discover(false))
+                if (outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
+                refresh()
+            }
+        }
+    }
+
+    fun resumeAfterReceive() {
+        main.post {
+            if (ready && scanning && !Island.nativeReceiving()) {
+                startScan()
+                refresh()
+            }
+        }
+    }
+
     private fun startScan() {
         scanning = true
+        if (Island.nativeReceiving()) return
         main.removeCallbacks(renewScan)
         renewScan.run()
         client.send(Cmd.discover(true))
@@ -177,7 +244,8 @@ object SharePanel {
     private fun stopScan() {
         scanning = false
         main.removeCallbacks(renewScan)
-        client.send(Cmd.discover(false))
+        // The app's own screen may still be discovering on the same daemon.
+        if (com.airdrop.android.daemon.mayStopDaemonDiscovery(Island.appWantsDiscovery)) client.send(Cmd.discover(false))
         runCatching { Island.relaySearch(false) }
         if (outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
     }
@@ -188,19 +256,29 @@ object SharePanel {
             main.post { failAll("The AirDrop service restarted") }
             return
         }
-        main.post { if (scanning) client.send(Cmd.discover(true)) }
+        main.post { if (scanning && !Island.nativeReceiving()) client.send(Cmd.discover(true)) }
     }
 
     private fun failAll(why: String) {
+        // An Apple ID send runs in the app, not the daemon: a daemon restart does not end it.
         for (key in outgoing.keys.toList()) {
+            if (key in identitySends) continue
             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
-            outgoingAt.remove(key)
+            preparing.remove(key)?.cancel()
             show(key, "TRANSIT_FAILED", why, 0)
             main.postDelayed({ if (!outgoing.containsKey(key)) show(key, "IDLE", null, 0) }, 3000)
         }
         if (!scanning) BleWakeAdvertiser.stop("panel")
     }
-    private fun refresh() = main.post {
+    private var refreshPending = false
+    private fun refresh() {
+        if (refreshPending) return
+        refreshPending = true
+        main.post(::refreshAdapters)
+    }
+
+    private fun refreshAdapters() {
+        refreshPending = false
         runCatching {
             val instance = call(manager, "h")!!; call(instance, "r")
             synchronized(adapters) { adapters.toList() }.forEach { call(it, "notifyDataSetChanged") }
@@ -212,21 +290,12 @@ object SharePanel {
             try {
                 when (event) {
                     is Event.Peers -> {
-                        val present = event.peers.map { PREFIX + it.mac }.toSet()
-                        synchronized(peers) {
-                            for (peer in event.peers) {
-                                val key = PREFIX + peer.mac
-                                val d = peers.getOrPut(key) { extended.getDeclaredConstructor().apply { isAccessible = true }.newInstance().also {
-                                    call(it, "w", key); call(it, "P", key); call(it, "O", 0); call(it, "I", deviceState("IDLE"))
-                                } }
-                                call(d, "F", peer.name); call(d, "D", System.currentTimeMillis())
-                            }
-                            peers.keys.removeAll { it !in present && it !in outgoing }
-                        }
-                        refresh()
+                        daemonList = event.peers
+                        rebuild()
                     }
                     is Event.Transfer -> {
                         val key = PREFIX + event.out.mac
+                        if (preparing.containsKey(key)) return@post
                         val name = when (event.out.state) {
                             SendState.Asking -> "TRANSIT_WAIT"; SendState.Sending -> "TRANSITING"
                             SendState.Delivered -> "TRANSIT_SUCCESS"; SendState.Declined -> "TRANSIT_REJECT"
@@ -240,12 +309,17 @@ object SharePanel {
                             SendState.Delivered -> own("main_oshare_state_succes", "Sent")
                             SendState.Declined -> own("main_oshare_state_reject", "Declined")
                             SendState.Cancelled -> own("main_oshare_state_cancel", "Cancelled")
-                            SendState.Failed -> own("base_oshare_state_transit_failed", "Failed")
+                            // Say why: "Failed" alone gives the user nothing to act on.
+                            SendState.Failed -> event.out.error.takeIf { it.isNotBlank() } ?: own("base_oshare_state_transit_failed", "Failed")
+                        }
+                        if (event.out.state == SendState.Failed) {
+                            module.log(Log.WARN, Module.TAG, "panel send to ${com.airdrop.android.daemon.Redact.mac(event.out.mac)} failed: ${event.out.error.ifBlank { "no reason given" }}", null)
                         }
                         val sig = "${event.out.state}:$pct"
                         if (lastSig[key] != sig) { lastSig[key] = sig; show(key, name, phase, pct) }
                         if (!event.out.active) {
-                            outgoingAt.remove(key)
+                            identitySends.remove(key)
+                            preparing.remove(key)?.cancel()
                             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
                             if (!scanning && outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
                             main.postDelayed({ if (!outgoing.containsKey(key)) { lastSig.remove(key); show(key, "IDLE", null, 0) } }, 3000)
@@ -262,22 +336,36 @@ object SharePanel {
             .onFailure { module.log(Log.WARN, Module.TAG, "panel state failed", it) }
         synchronized(phases) { if (phase == null) phases.remove(key) else phases[key] = phase }; refresh()
     }
-    private fun send(key: String, intent: Intent) {
+    private fun cancel(key: String) {
+        if (!preparing.containsKey(key)) {
+            if (key in identitySends) Island.relayToApp(org.json.JSONObject().put("ev", "identity_cancel").put("mac", key.removePrefix(PREFIX)).toString())
+            else client.send(Cmd.cancel(key.removePrefix(PREFIX)), ttlMs = 0)
+        }
         if (outgoing.containsKey(key)) {
-            client.send(Cmd.cancel(key.removePrefix(PREFIX)), ttlMs = 0)
+            identitySends.remove(key)
             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
-            outgoingAt.remove(key)
+            preparing.remove(key)?.cancel()
             Island.cancelSendCard(key.removePrefix(PREFIX))
             if (!scanning && outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
             lastSig.remove(key)
             show(key, "CANCEL", own("main_oshare_state_cancel", "Cancelled"), 0)
             main.postDelayed({ if (!outgoing.containsKey(key)) show(key, "IDLE", null, 0) }, 2000)
-            return
         }
+    }
+
+    private fun send(key: String, intent: Intent) {
+        if (outgoing.containsKey(key)) return cancel(key)
+        val task = SendPreparation()
+        preparing[key] = task
+        // Read here, on the main thread that rebuilds it; the worker below must not touch the set.
+        val viaIdentity = key in identityKeys
+        if (viaIdentity) identitySends += key else identitySends -= key
+        module.log(Log.INFO, Module.TAG, "panel send to ${com.airdrop.android.daemon.Redact.mac(key.removePrefix(PREFIX))} via ${if (viaIdentity) "the Apple ID (app)" else "the daemon"}", null)
         val box = File(app.cacheDir, "owly-send/${UUID.randomUUID()}")
-        outgoing[key] = box; outgoingAt[key] = System.currentTimeMillis(); BleWakeAdvertiser.start("panel", 300_000); show(key, "TRANSIT_WAIT", "Preparing", 0)
+        outgoing[key] = box; BleWakeAdvertiser.start("panel", 300_000); show(key, "TRANSIT_WAIT", "Preparing", 0)
         files.execute {
             try {
+                task.checkActive()
                 val uris = LinkedHashSet<Uri>()
                 @Suppress("DEPRECATION")
                 if (intent.action == Intent.ACTION_SEND_MULTIPLE) intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
@@ -292,30 +380,115 @@ object SharePanel {
                 }
                 val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
                 val paths = arrayListOf<String>(); val urls = arrayListOf<String>()
+                // For the faster-sends decision; -1 when any size is unknown.
+                var totalBytes = 0L
                 if (uris.isEmpty() && com.airdrop.android.daemon.isWebUrl(text)) urls.add(text)
                 else {
                     check(box.mkdirs())
+                    // Names given out in this send. Not File.exists(): a link to a file this process may not
+                    // read looks absent, and the second file of the same name would then collide with it.
+                    val used = HashSet<String>()
                     uris.forEachIndexed { index, uri ->
-                        val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-                            .orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "file-$index" }
-                        val file = Island.uniqueFile(box, name)
-                        (app.contentResolver.openInputStream(uri) ?: error("Cannot open $uri")).use { input -> file.outputStream().use { input.copyTo(it, 256 * 1024) } }
+                        task.checkActive()
+                        val info = fileInfo(uri, task.signal)
+                        val name = info.name.orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "file-$index" }
+                        val size = info.size
+                        totalBytes = if (totalBytes < 0 || size < 0) -1L else totalBytes + size
+                        val file = File(box, Island.uniqueName(used, name))
+                        // A gallery file is linked, not copied: the daemon reads it in place as root.
+                        val direct = directSource(uri, info)
+                        if (direct != null && runCatching { android.system.Os.symlink(direct, file.path); true }.getOrDefault(false)) {
+                            paths.add(file.path)
+                            return@forEachIndexed
+                        }
+                        task.copy(app.contentResolver.openInputStream(uri) ?: error("Cannot open $uri"), file)
                         paths.add(file.path)
                     }
-                    if (uris.isEmpty() && text.isNotBlank()) paths.add(File(box, "text.txt").apply { writeText(text) }.path)
+                    if (uris.isEmpty() && text.isNotBlank()) paths.add(File(box, Island.uniqueName(used, "text.txt")).apply { writeText(text) }.path)
                 }
                 check(paths.isNotEmpty() || urls.isNotEmpty()) { "Nothing shared" }
-                Island.dispatchSend(key.removePrefix(PREFIX), paths, urls, allowYield = false) {
-                    main.post {
-                        outgoing.remove(key); outgoingAt.remove(key)
-                        files.execute { box.deleteRecursively() }
-                        show(key, "TRANSIT_FAILED", "The AirDrop service is not responding", 0)
+                val command = Cmd.send(key.removePrefix(PREFIX), paths, urls)
+                // With faster sends on, a large send moves to 5 GHz first (blocks this worker, not the UI).
+                if (!viaIdentity && paths.isNotEmpty()) {
+                    task.checkActive()
+                    Island.stepAsideIfWorth(totalBytes, key.removePrefix(PREFIX)) { task.cancelled }
+                    if (task.cancelled) Island.abandonStepAside()
+                    task.checkActive()
+                }
+                main.post {
+                    if (preparing[key] !== task || outgoing[key] != box) { Island.abandonStepAside(); return@post }
+                    preparing.remove(key)
+                    if (viaIdentity) {
+                        // A Contacts Only device: the app sends with the Apple ID and reports back as events.
+                        Island.relayToApp(
+                            org.json.JSONObject().put("ev", "identity_send").put("mac", key.removePrefix(PREFIX))
+                                .put("paths", org.json.JSONArray(paths)).put("urls", org.json.JSONArray(urls)).toString(),
+                        )
+                        return@post
+                    }
+                    // Enqueue only while this request still owns the slot, in the same order as cancellation.
+                    client.send(command, ttlMs = 10_000L) {
+                        Island.abandonStepAside()
+                        main.post { failed(key, box, "The AirDrop service is not responding") }
                     }
                 }
             } catch (t: Throwable) {
+                if (task.cancelled) return@execute
                 module.log(Log.WARN, Module.TAG, "panel send preparation failed", t)
-                main.post { outgoing.remove(key); outgoingAt.remove(key); files.execute { box.deleteRecursively() }; show(key, "TRANSIT_FAILED", "Cannot read shared file", 0) }
+                main.post { failed(key, box, "Cannot read shared file") }
             }
         }
+    }
+
+    /**
+     * Where root can read [uri] in place, if it is a shared-storage file this process can see whole; null to
+     * copy it. The size check catches a pending or half-written MediaStore entry.
+     */
+    private class FileInfo(val name: String?, val size: Long, val data: String?)
+
+    /**
+     * Name, size and file path of [uri] in one query (a large batch of photos otherwise asks the provider
+     * three times per file). A provider that refuses the path column is asked again without it.
+     */
+    private fun fileInfo(uri: Uri, signal: android.os.CancellationSignal): FileInfo {
+        fun ask(cols: Array<String>): FileInfo? = app.contentResolver.query(uri, cols, null, null, null, signal)?.use { c ->
+            if (!c.moveToFirst()) return@use null
+            fun col(n: String) = c.getColumnIndex(n).takeIf { it >= 0 && !c.isNull(it) }
+            FileInfo(
+                col(OpenableColumns.DISPLAY_NAME)?.let { c.getString(it) },
+                col(OpenableColumns.SIZE)?.let { c.getLong(it) } ?: -1L,
+                col("_data")?.let { c.getString(it) },
+            )
+        }
+        val full = try {
+            ask(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, "_data"))
+        } catch (e: android.os.OperationCanceledException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return full ?: runCatching { ask(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)) }
+            .onFailure { if (it is android.os.OperationCanceledException) throw it }.getOrNull() ?: FileInfo(null, -1L, null)
+    }
+
+    private fun directSource(uri: Uri, info: FileInfo): String? = runCatching {
+        if (uri.scheme != "content") return@runCatching null
+        val data = info.data ?: return@runCatching null
+        val size = info.size.takeIf { it > 0 } ?: return@runCatching null
+        val root = com.airdrop.android.daemon.mediaRootPath(data)?.takeIf { com.airdrop.android.daemon.daemonReadsInPlace(it) }
+            ?: return@runCatching null
+        val seen = File(data)
+        root.takeIf { seen.isFile && seen.length() == size }
+    }.getOrNull()
+
+    private fun failed(key: String, box: File, reason: String) {
+        if (outgoing[key] != box) return
+        module.log(Log.WARN, Module.TAG, "panel send to ${com.airdrop.android.daemon.Redact.mac(key.removePrefix(PREFIX))} failed: $reason", null)
+        identitySends.remove(key)
+        preparing.remove(key)?.cancel()
+        outgoing.remove(key)
+        files.execute { box.deleteRecursively() }
+        if (!scanning && outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
+        show(key, "TRANSIT_FAILED", reason, 0)
     }
 }

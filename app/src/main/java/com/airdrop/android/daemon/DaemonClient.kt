@@ -7,8 +7,22 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.SocketTimeoutException
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** Keep the latest discovery intent and never replay a cancelled offline send. */
+internal fun supersedesQueued(next: JSONObject, queued: JSONObject): Boolean {
+    val kind = next.optString("cmd")
+    val old = queued.optString("cmd")
+    return when (kind) {
+        "cancel" -> old == "send" && next.optString("mac").isNotEmpty() &&
+            next.optString("mac") == queued.optString("mac")
+        "discover", "reconcile", "inbox" -> kind == old
+        else -> false
+    }
+}
 
 class DaemonClient(
     private val onConnected: (Boolean) -> Unit,
@@ -18,7 +32,10 @@ class DaemonClient(
     private val detectStall: Boolean = false,
 ) {
     private val running = AtomicBoolean(false)
-    private val writer = Executors.newSingleThreadExecutor { Thread(it, "airdrop-write").apply { isDaemon = true } }
+    private val writer = ThreadPoolExecutor(
+        1, 1, 15L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(MAX_PENDING),
+        java.util.concurrent.ThreadFactory { Thread(it, "airdrop-write").apply { isDaemon = true } },
+    ).apply { allowCoreThreadTimeOut(true) }
     @Volatile private var socket: LocalSocket? = null
     @Volatile private var thread: Thread? = null
     @Volatile private var heartbeat: Thread? = null
@@ -51,53 +68,72 @@ class DaemonClient(
     }
 
     fun send(cmd: JSONObject, ttlMs: Long = DEFAULT_TTL_MS, onDrop: (() -> Unit)? = null) {
-        val s = socket
-        if (s == null) {
-            if (ttlMs <= 0) { onDrop?.invoke(); return }
-            synchronized(pending) {
-                if (pending.size >= MAX_PENDING) pending.removeAt(0).onDrop?.invoke()
-                pending += Pending(cmd, System.currentTimeMillis() + ttlMs, onDrop)
+        var rejected: (() -> Unit)? = null
+        val target = synchronized(pending) {
+            if (pending.isNotEmpty() && (ttlMs > 0 || cmd.optString("cmd") == "cancel")) {
+                // Cancellation owns the UI result. Do not emit a stale failure for the removed send.
+                pending.removeAll { (it.onDrop == null || cmd.optString("cmd") == "cancel") &&
+                    supersedesQueued(cmd, it.cmd) }
             }
-            return
+            socket.also { active ->
+                if (active == null) {
+                    if (ttlMs <= 0) rejected = onDrop
+                    else {
+                        if (pending.size >= MAX_PENDING) rejected = pending.removeAt(0).onDrop
+                        pending += Pending(cmd, android.os.SystemClock.elapsedRealtime() + ttlMs, onDrop)
+                    }
+                }
+            }
         }
-        if (detectStall && askedAt == 0L && cmd.optString("cmd") == STATUS_CMD) askedAt = System.currentTimeMillis()
-        write(s, cmd, onDrop)
+        rejected?.invoke()
+        if (target == null) return
+        write(target, cmd, onDrop, android.os.SystemClock.elapsedRealtime() + if (ttlMs > 0) ttlMs else DEFAULT_TTL_MS)
     }
 
-    /** Wakes a reader blocked on [s]; closing the descriptor alone does not always do that. */
     private fun drop(s: LocalSocket) {
         runCatching { s.shutdownInput() }
         runCatching { s.shutdownOutput() }
         runCatching { s.close() }
     }
 
-    private fun write(s: LocalSocket, cmd: JSONObject, onDrop: (() -> Unit)?) {
-        writer.execute {
-            try {
-                s.outputStream.apply { write((cmd.toString() + "\n").toByteArray()); flush() }
-            } catch (t: Throwable) {
-                Log.w(TAG, "write failed: $t")
-                drop(s)
-                if (socket === s) socket = null
-                onDrop?.invoke()
+    private fun write(s: LocalSocket, cmd: JSONObject, onDrop: (() -> Unit)?, deadline: Long) {
+        try {
+            writer.execute {
+                if (socket !== s || android.os.SystemClock.elapsedRealtime() >= deadline) {
+                    onDrop?.invoke()
+                    return@execute
+                }
+                if (detectStall && askedAt == 0L && cmd.optString("cmd") == STATUS_CMD)
+                    askedAt = android.os.SystemClock.elapsedRealtime()
+                try {
+                    s.outputStream.apply { write((cmd.toString() + "\n").toByteArray()); flush() }
+                } catch (t: Throwable) {
+                    DiagLog.w(TAG, "write failed: $t")
+                    synchronized(pending) { if (socket === s) socket = null }
+                    drop(s)
+                    onDrop?.invoke()
+                }
             }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            onDrop?.invoke()
         }
     }
 
     private fun flush(s: LocalSocket) {
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         val ready = synchronized(pending) {
             val out = ArrayList<Pending>(pending); pending.clear(); out
         }
         for (p in ready) {
             if (p.deadline < now) { p.onDrop?.invoke(); continue }
-            write(s, p.cmd, p.onDrop)
+            write(s, p.cmd, p.onDrop, p.deadline)
         }
     }
 
     private fun expire() {
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         val dead = synchronized(pending) {
+            if (pending.isEmpty()) return
             val d = pending.filter { it.deadline < now }
             pending.removeAll(d.toSet()); d
         }
@@ -111,8 +147,8 @@ class DaemonClient(
             expire()
             val s = socket ?: continue
             val asked = askedAt
-            if (asked != 0L && System.currentTimeMillis() - asked > STALL_MS) {
-                Log.w(TAG, "the daemon stopped answering on this connection; reconnecting")
+            if (asked != 0L && android.os.SystemClock.elapsedRealtime() - asked > STALL_MS) {
+                DiagLog.w(TAG, "the daemon stopped answering on this connection; reconnecting")
                 askedAt = 0L
                 drop(s)
                 continue
@@ -132,7 +168,7 @@ class DaemonClient(
                 s.connect(LocalSocketAddress(SOCKET_NAME, LocalSocketAddress.Namespace.ABSTRACT))
                 s.soTimeout = READ_TIMEOUT_MS
                 askedAt = 0L
-                socket = s
+                synchronized(pending) { socket = s }
                 backoff = 500L
                 up = true
                 onConnected(true)
@@ -141,28 +177,28 @@ class DaemonClient(
                 val r = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
                 while (running.get()) {
                     val line = try { r.readLine() } catch (_: SocketTimeoutException) {
-                        Log.w(TAG, "daemon silent for ${READ_TIMEOUT_MS / 1000}s; reconnecting")
+                        DiagLog.w(TAG, "daemon silent for ${READ_TIMEOUT_MS / 1000}s; reconnecting")
                         null
                     } ?: break
                     askedAt = 0L
                     val progress = line.contains("\"state\":\"sending\"") || line.startsWith("{\"ev\":\"receiving\"")
-                    val now = System.currentTimeMillis()
+                    val now = android.os.SystemClock.elapsedRealtime()
                     // Status answers repeat every few seconds; log a line only when it says something new.
                     if (progress) {
-                        if (now - lastProgressLog > 1_000L) { Log.d(TAG, "<- $line"); lastProgressLog = now }
+                        if (now - lastProgressLog > 1_000L) { Log.d(TAG, "<- " + Redact.json(line)); lastProgressLog = now }
                     } else if (line != lastLogged) {
                         lastLogged = line
-                        Log.d(TAG, "<- " + if (line.length > LOG_MAX) line.take(LOG_MAX) + "…" else line)
+                        Log.d(TAG, "<- " + Redact.json(if (line.length > LOG_MAX) line.take(LOG_MAX) + "…" else line))
                     }
                     runCatching { onRaw?.invoke(line) }
                     runCatching { onEvent(parseEvent(JSONObject(line))) }
-                        .onFailure { Log.w(TAG, "bad event: $line ($it)") }
+                        .onFailure { DiagLog.w(TAG, "bad event: ${Redact.json(line.take(300))} ($it)") }
                 }
             } catch (t: Throwable) {
-                Log.i(TAG, "no daemon: $t")
+                DiagLog.i(TAG, "no daemon: $t")
             }
+            synchronized(pending) { if (socket === s) socket = null }
             runCatching { s?.close() }
-            socket = null
             if (running.get()) {
                 if (up) onConnected(false)
                 expire()

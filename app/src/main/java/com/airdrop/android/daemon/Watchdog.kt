@@ -19,6 +19,10 @@ internal object Watchdog {
         else -> null
     }
 
+    // Socket and relay may deliver the same event twice or out of order.
+    fun acceptProgress(previous: Long, total: Long, bytes: Long, nextTotal: Long): Boolean =
+        bytes > previous || (bytes == previous && nextTotal > 0 && nextTotal != total)
+
     enum class RecvAction { AnswerAgain, Fail }
 
     /** What to do about an accepted receive that has been idle for [idleMs], or null to keep waiting. */

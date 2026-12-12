@@ -1,5 +1,6 @@
 package com.airdrop.android
 
+import com.airdrop.android.daemon.DiagLog
 import android.Manifest
 import android.app.Service
 import android.content.BroadcastReceiver
@@ -9,7 +10,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
 import com.airdrop.android.daemon.Hub
 
 /**
@@ -41,7 +41,7 @@ class KeepAliveService : Service() {
                 startForeground(Notifier.KEEP_ALIVE_ID, note, type)
                 return true
             } catch (t: Throwable) {
-                Log.w(TAG, "foreground service (type $type) refused: $t")
+                DiagLog.w(TAG, "foreground service (type $type) refused: $t")
             }
         }
         return false
@@ -66,7 +66,7 @@ class KeepAliveService : Service() {
                 if (on) ctx.startForegroundService(i) else ctx.stopService(i)
             } catch (t: Throwable) {
                 // Refused while in the background; retried when the app is exempt or next opened.
-                Log.w(TAG, "keep-alive service not ${if (on) "started" else "stopped"}: $t")
+                DiagLog.w(TAG, "keep-alive service not ${if (on) "started" else "stopped"}: $t")
             }
         }
     }

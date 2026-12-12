@@ -23,6 +23,8 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,6 +64,7 @@ import com.airdrop.android.R
 import com.airdrop.android.daemon.Hub
 import com.airdrop.android.daemon.RadioInstaller
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** One "== title" block of the service log. */
@@ -104,10 +107,16 @@ fun ServiceLogScreen(onClose: () -> Unit) {
     var round by remember { mutableIntStateOf(0) }
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
     val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
 
     LaunchedEffect(round) {
         loading = true
-        raw = withContext(Dispatchers.IO) { RadioInstaller.log() }
+        // The whole report: the service part alone has nothing on sends from the app or the share panel.
+        raw = withContext(Dispatchers.IO) {
+            runCatching { com.airdrop.android.daemon.Diagnostics.build(context) }.getOrElse { RadioInstaller.log() }
+        }
         loading = false
     }
     val sections = remember(raw) { raw?.let(::parseLog).orEmpty() }
@@ -134,6 +143,31 @@ fun ServiceLogScreen(onClose: () -> Unit) {
                                 raw?.let { clipboard.setText(AnnotatedString(it)) }
                             }) {
                                 Icon(Icons.Rounded.ContentCopy, stringResource(R.string.copy_log))
+                            }
+                            IconButton(enabled = !saving, onClick = {
+                                saving = true
+                                scope.launch {
+                                    val path = withContext(Dispatchers.IO) { runCatching { RadioInstaller.saveReport(context) }.getOrNull() }
+                                    saving = false
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        if (path != null) context.getString(R.string.report_saved, path) else context.getString(R.string.report_failed),
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }) {
+                                if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Icon(Icons.Rounded.Save, stringResource(R.string.save_report))
+                            }
+                            IconButton(enabled = !saving, onClick = {
+                                saving = true
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) { com.airdrop.android.daemon.Diagnostics.share(context) }
+                                    saving = false
+                                    if (!ok) android.widget.Toast.makeText(context, context.getString(R.string.report_failed), android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }) {
+                                Icon(Icons.Rounded.Share, stringResource(R.string.share_report))
                             }
                         },
                     )

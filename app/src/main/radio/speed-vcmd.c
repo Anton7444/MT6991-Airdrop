@@ -1,4 +1,4 @@
-﻿
+
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +23,7 @@ static int nl_send(int fd, struct nlmsghdr *nlh)
 {
 	struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
 	struct iovec iov = { nlh, nlh->nlmsg_len };
-	struct msghdr msg = { &sa, sizeof sa, &iov, 1, NULL, 0, 0 };
+	struct msghdr msg = { .msg_name = &sa, .msg_namelen = sizeof sa, .msg_iov = &iov, .msg_iovlen = 1 };
 	return sendmsg(fd, &msg, 0);
 }
 
@@ -31,14 +31,14 @@ static int nl_recv(int fd, char *buf, int len)
 {
 	struct sockaddr_nl sa;
 	struct iovec iov = { buf, len };
-	struct msghdr msg = { &sa, sizeof sa, &iov, 1, NULL, 0, 0 };
+	struct msghdr msg = { .msg_name = &sa, .msg_namelen = sizeof sa, .msg_iov = &iov, .msg_iovlen = 1 };
 	return recvmsg(fd, &msg, 0);
 }
 
 int main(int argc, char **argv)
 {
 	if (argc < 3) {
-		fprintf(stderr, "usage: %s <ifname> <subcmd> [freq] [bw]\n", argv[0]);
+		fprintf(stderr, "usage: %s <ifname> 1 <freq> <bw>  |  %s <ifname> 3 <preamble> <gi> <mcs> <nss> [bw]\n", argv[0], argv[0]);
 		return 2;
 	}
 	const char *ifname = argv[1];
@@ -161,7 +161,8 @@ int main(int argc, char **argv)
 			a = (void *)((char *)NLA_DATA(nest) + nlen);
 			a->nla_type = 1; a->nla_len = NLA_HDRLEN + 4;
 			memcpy(NLA_DATA(a), &pre, 4); nlen += NLA_ALIGN(a->nla_len);
-			unsigned short rbw = 0;
+			/* 0 = 20 MHz, 1 = 40, 2 = 80 (enum wondertap_rate_bw); optional, 20 MHz by default. */
+			unsigned short rbw = argc > 7 ? (unsigned short)atoi(argv[7]) : 0;
 			a = (void *)((char *)NLA_DATA(nest) + nlen);
 			a->nla_type = 2; a->nla_len = NLA_HDRLEN + 2;
 			memcpy(NLA_DATA(a), &rbw, 2); nlen += NLA_ALIGN(a->nla_len);

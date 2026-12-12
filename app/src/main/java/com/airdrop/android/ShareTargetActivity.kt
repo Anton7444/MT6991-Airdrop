@@ -31,7 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,7 +43,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.airdrop.android.daemon.Hub
 import com.airdrop.android.ui.DeviceAvatar
 import com.airdrop.android.ui.AirDropTheme
-import kotlinx.coroutines.launch
 
 class ShareTargetActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
@@ -54,13 +53,18 @@ class ShareTargetActivity : ComponentActivity() {
         if (uris.isEmpty() && text.isBlank()) { finish(); return }
         Hub.init(this)
         Hub.discover(true, wake = WAKE)
+        // A new share starts clean; a rotation keeps the send in progress and its "preparing" state.
+        if (savedInstanceState == null) { preparing.value = false; prepared.value = false }
         setContent {
             AirDropTheme {
                 val peers by Hub.peers.collectAsStateWithLifecycle()
                 val connected by Hub.connected.collectAsStateWithLifecycle()
-                val scope = rememberCoroutineScope()
+                val busy by preparing.collectAsStateWithLifecycle()
+                val done by prepared.collectAsStateWithLifecycle()
+                // Whichever instance is showing when the files are read closes; one rotated away cannot.
+                LaunchedEffect(done) { if (done) finish() }
                 ModalBottomSheet(
-                    onDismissRequest = { finish() },
+                    onDismissRequest = { if (!busy) finish() },
                     sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
@@ -73,6 +77,16 @@ class ShareTargetActivity : ComponentActivity() {
                             modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
                         )
                         Spacer(Modifier.height(8.dp))
+                        if (busy) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(strokeWidth = 3.dp, modifier = Modifier.size(22.dp))
+                                Text(stringResource(R.string.share_preparing), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
                         when {
                             !connected -> {
                                 Surface(
@@ -106,7 +120,11 @@ class ShareTargetActivity : ComponentActivity() {
                                     )
                                 }
                                 ListItem(
-                                    modifier = Modifier.clickable { scope.launch { Hub.send(p.mac, uris, text); finish() } },
+                                    // Stays open until the files are read: the read grant may end with this screen.
+                                    modifier = Modifier.clickable(enabled = !busy) {
+                                        preparing.value = true
+                                        Hub.send(p.mac, uris, text) { prepared.value = true }
+                                    },
                                     leadingContent = { DeviceAvatar(p.model, p.mac) },
                                     headlineContent = {
                                         Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -135,16 +153,28 @@ class ShareTargetActivity : ComponentActivity() {
         }
     }
 
+    companion object {
+        /** Outlive a rotation: the send started by the old instance finishes the new one. */
+        private val preparing = kotlinx.coroutines.flow.MutableStateFlow(false)
+        private val prepared = kotlinx.coroutines.flow.MutableStateFlow(false)
+    }
+
     override fun onDestroy() {
-        Hub.sleepReceiver(WAKE)
+        if (!isChangingConfigurations) Hub.discover(false, wake = WAKE) else Hub.sleepReceiver(WAKE)
         super.onDestroy()
     }
 
     @Suppress("DEPRECATION")
-    private fun sharedUris(i: Intent): List<Uri> = when (i.action) {
-        Intent.ACTION_SEND -> listOfNotNull(i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
-        Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
-        else -> emptyList()
+    private fun sharedUris(i: Intent): List<Uri> {
+        val streams = when (i.action) {
+            Intent.ACTION_SEND -> listOfNotNull(i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            Intent.ACTION_SEND_MULTIPLE -> i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            else -> emptyList()
+        }
+        // Some apps put the files only in the clip, which also carries the read grant.
+        val clip = i.clipData
+        val clipped = if (clip == null) emptyList() else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+        return (streams + clipped).distinct()
     }
 }
 

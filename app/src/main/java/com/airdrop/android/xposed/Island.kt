@@ -1,6 +1,8 @@
 package com.airdrop.android.xposed
 
 import android.app.Application
+import android.os.SystemClock
+import com.airdrop.android.daemon.NativeReceive
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -25,6 +27,9 @@ import java.util.concurrent.ConcurrentHashMap
 object Island {
     private const val ACTIVITY = "com.oplus.oshare.ui.ReceiveDialogActivity"
 
+    /** Hooks that log every field the system card is given, names included; only for working on the card. */
+    private const val CARD_PROBES = false
+
     private const val S_ASK = 0
     private const val S_PROGRESS = 1
     private const val S_DONE = 2
@@ -42,6 +47,8 @@ object Island {
     private class SendTrack(val task: String, var lastPct: Int = -1)
     private val sendTracks = ConcurrentHashMap<String, SendTrack>()
     private val peerNames = ConcurrentHashMap<String, String>()
+    /** When each peer last showed up in the daemon's list, so a send after the switch waits for its target. */
+    private val peerSeenAt = ConcurrentHashMap<String, Long>()
 
     private fun onSendEvent(o: Outgoing) {
         val c = sendCard ?: return
@@ -53,7 +60,7 @@ object Island {
                     val t = SendTrack("airdrop-send-${o.mac}-${System.currentTimeMillis()}")
                     sendTracks[o.mac] = t
                     c.begin(app, t.task, peerNames[o.mac] ?: o.mac, 1)
-                    module.log(android.util.Log.INFO, Module.TAG, "send card up for ${o.mac}", null)
+                    module.log(android.util.Log.INFO, Module.TAG, "send card up for ${com.airdrop.android.daemon.Redact.mac(o.mac)}", null)
                 } else if (o.state == SendState.Sending && o.total > 0) {
                     val pct = (o.sent * 100 / o.total).toInt().coerceIn(0, 100)
                     if (pct != track.lastPct) { track.lastPct = pct; c.progress(app, track.task, pct) }
@@ -71,7 +78,7 @@ object Island {
         }
     }
 
-    @Volatile private var yieldSends = true
+    @Volatile private var yieldSends = false
     @Volatile private var coexWantedNow = false
     @Volatile private var yielded = false
     @Volatile private var restoreAt = 0L
@@ -82,35 +89,225 @@ object Island {
     @Volatile private var dispatchedAt = 0L
     @Volatile private var sawDownSince = 0L
 
+    /**
+     * Stepping Wi-Fi aside only speeds a send up when AirDrop idles on channel 6, which is when Wi-Fi is on a
+     * 5 GHz channel other than 149 (5745 MHz). With Wi-Fi on 149, on 2.4 GHz or off, AirDrop is already on
+     * 149 at full speed, and pausing Wi-Fi would only cut the connection.
+     */
+    @Suppress("DEPRECATION")
+    private fun yieldHelps(): Boolean = runCatching {
+        val f = app.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.frequency ?: 0
+        f in 5000..5899 && f != 5745
+    }.getOrDefault(false)
+
     private fun setYield(on: Boolean) {
         yieldSends = on
         runCatching { app.getSharedPreferences("airdrop_bridge", Context.MODE_PRIVATE).edit().putBoolean("yield", on).apply() }
     }
 
-    fun dispatchSend(mac: String, paths: List<String>, urls: List<String>, allowYield: Boolean = true, onUnreachable: () -> Unit) {
-        if (allowYield && yieldSends && coexWantedNow) {
-            try {
-                module.log(android.util.Log.INFO, Module.TAG, "Wi-Fi steps aside for this send", null)
-                yielded = true
-                flipping = true
-                activeSeen = false
-                dispatchedAt = System.currentTimeMillis()
-                client.send(Cmd.setCoex(false), ttlMs = 10_000L)
-                val t0 = System.currentTimeMillis()
-                sawDownSince = 0L
-                while (System.currentTimeMillis() - t0 < 45_000L) {
-                    val waited = System.currentTimeMillis() - t0
-                    if (statusAt > t0 && sessionOn == true && !coexWantedNow && (sawDownSince >= t0 || waited > 15_000L)) break
-                    client.send(Cmd.status(), ttlMs = 0)
-                    try { Thread.sleep(500) } catch (_: InterruptedException) { break }
-                }
-                try { Thread.sleep(4_000) } catch (_: InterruptedException) { }
-                flipping = false
-
-            } finally { flipping = false }
+    fun dispatchSend(
+        mac: String, paths: List<String>, urls: List<String>, allowYield: Boolean = true, totalBytes: Long = -1L,
+        asked: Long = System.currentTimeMillis(),
+        onUnreachable: () -> Unit,
+    ) {
+        if (allowYield) stepAsideIfWorth(totalBytes, mac) { (cancelledAt[mac] ?: 0L) >= asked }
+        // Cancelled while Wi-Fi was stepping aside: the daemon never had the send, so its cancel did nothing.
+        if ((cancelledAt[mac] ?: 0L) >= asked) {
+            module.log(android.util.Log.INFO, Module.TAG, "send cancelled while switching; not sending", null)
+            abandonStepAside()
+            return
         }
-        client.send(Cmd.send(mac, paths, urls), ttlMs = 10_000L, onUnreachable)
+        client.send(Cmd.send(mac, paths, urls), ttlMs = 10_000L) {
+            abandonStepAside()
+            onUnreachable()
+        }
     }
+
+    /** Copies still running for a send from the app, so a cancel stops them instead of waiting them out. */
+    private val preparing = ConcurrentHashMap<String, com.airdrop.android.daemon.SendPreparation>()
+
+    /** When the app last cancelled a send to each peer, so a send held up by the switch is not sent after it. */
+    private val cancelledAt = ConcurrentHashMap<String, Long>()
+
+    /**
+     * A switch made for a send that will not happen (cancelled, or failed): put coexistence back now instead
+     * of after the 90 s fallback, unless another transfer is using the 5 GHz channel.
+     */
+    @Volatile private var discoveringForSwitch = false
+
+    /** Stops the discovery a fast send turned on, unless the app or the share panel still wants it. */
+    private fun endSwitchDiscovery() {
+        if (!discoveringForSwitch) return
+        discoveringForSwitch = false
+        if (!wantDiscover && !SharePanel.isScanning) client.send(Cmd.discover(false), ttlMs = 10_000L)
+    }
+
+    /** The latest state of each outgoing send, for [keepAwakeWhileAsking]. */
+    private val askState = ConcurrentHashMap<String, SendState>()
+    private val keepingAwake = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Before it connects, the daemon builds the whole archive of what is sent: about 20 s for 2 GB. The
+     * iPhone answers discovery at once, then stops listening on its AirDrop port well before that, so the
+     * connection is refused ("Connection refused (os error 111)"). Small sends connect within a second or
+     * two and never meet this. While a send waits like that, keep the iPhone's AirDrop awake: a new BLE wake
+     * (fresh random bytes) and a fresh round of discovery every few seconds, until bytes start moving.
+     */
+    /**
+     * The app's own BLE wake is the one known to bring the iPhone back (its log shows it advertising); this
+     * process's may not be running at all. Ask the app to advertise for this send until it ends.
+     */
+    private fun askAppToWake(mac: String) {
+        relay(org.json.JSONObject().put("ev", "send_wake").put("mac", mac).toString())
+    }
+
+    private fun keepAwakeWhileAsking(mac: String) {
+        if (!keepingAwake.add(mac)) return
+        Thread({
+            val t0 = System.currentTimeMillis()
+            var pulses = 0
+            try {
+                while (System.currentTimeMillis() - t0 < KEEP_AWAKE_MAX_MS) {
+                    try { Thread.sleep(KEEP_AWAKE_EVERY_MS) } catch (_: InterruptedException) { break }
+                    if (askState[mac] != SendState.Asking) break
+                    pulses++
+                    module.log(
+                        android.util.Log.INFO, Module.TAG,
+                        "keeping ${com.airdrop.android.daemon.Redact.mac(mac)} awake while the send is prepared " +
+                            "(${(System.currentTimeMillis() - t0) / 1000} s, last seen ${peerSeenAt[mac]?.let { "${(System.currentTimeMillis() - it) / 1000} s ago" } ?: "never"}, " +
+                        "share app BLE ${if (com.airdrop.android.ble.BleWakeAdvertiser.isAdvertising) "on" else "off"})",
+                        null,
+                    )
+                    runCatching { com.airdrop.android.ble.BleWakeAdvertiser.refresh("keeping the receiver awake") }
+                    askAppToWake(mac)
+                    client.send(Cmd.discover(false), ttlMs = 5_000L)
+                    try { Thread.sleep(300) } catch (_: InterruptedException) { }
+                    client.send(Cmd.discover(true), ttlMs = 5_000L)
+                }
+            } finally {
+                keepingAwake.remove(mac)
+                if (pulses > 0) {
+                    module.log(android.util.Log.INFO, Module.TAG, "send to ${com.airdrop.android.daemon.Redact.mac(mac)} left the wait as ${askState[mac]} after $pulses wake(s)", null)
+                    if (!wantDiscover && !SharePanel.isScanning && !discoveringForSwitch) client.send(Cmd.discover(false), ttlMs = 10_000L)
+                }
+            }
+        }, "airdrop-keep-awake").apply { isDaemon = true }.start()
+    }
+
+    private const val KEEP_AWAKE_EVERY_MS = 4_000L
+    private const val KEEP_AWAKE_MAX_MS = 120_000L
+
+    fun abandonStepAside() {
+        if (!yielded || sendTracks.isNotEmpty() || live.isNotEmpty()) return
+        yielded = false
+        endSwitchDiscovery()
+        module.log(android.util.Log.INFO, Module.TAG, "no send after the switch; Wi-Fi coexistence back on", null)
+        client.send(Cmd.setCoex(true), ttlMs = 10_000L)
+    }
+
+    /**
+     * With "faster sends" on, decides whether this send is worth moving AirDrop to 149 and pausing Wi-Fi for,
+     * and if so does it, blocking until the session is back up (about 10 s). Worth it only when it helps (Wi-Fi
+     * on a 5 GHz channel other than 149), when the send is large enough to win back the switch (100 MB; at
+     * about 4 MB/s on 2.4 GHz against several times that on 149, smaller sends finish sooner without it, size
+     * unknown counts as large), and when nothing is downloading over Wi-Fi, which the pause would cut off.
+     */
+    /** The app's sends and the share panel's run on different threads; one switch at a time. */
+    private val stepAsideLock = Any()
+
+    fun stepAsideIfWorth(totalBytes: Long, mac: String? = null, cancelled: () -> Boolean = { false }) = synchronized(stepAsideLock) {
+        stepAside(totalBytes, mac, cancelled)
+    }
+
+    private fun stepAside(totalBytes: Long, mac: String?, cancelled: () -> Boolean) {
+        if (!yieldSends || !coexWantedNow || !yieldHelps()) return
+        val mb = if (totalBytes >= 0) "${totalBytes / 1_000_000} MB" else "size unknown"
+        if (totalBytes in 0 until FAST_SEND_MIN_BYTES) {
+            module.log(android.util.Log.INFO, Module.TAG, "send of $mb stays on 2.4 GHz: too small to be worth the switch", null)
+            return
+        }
+        val rate = wifiTrafficRate()
+        if (rate >= BUSY_WIFI_BYTES_PER_S) {
+            module.log(android.util.Log.INFO, Module.TAG, "send of $mb stays on 2.4 GHz: Wi-Fi is in use (${rate / 1000} KB/s)", null)
+            return
+        }
+        try {
+            module.log(android.util.Log.INFO, Module.TAG, "Wi-Fi steps aside for this send ($mb)", null)
+            // The session restarts on another channel and the iPhone drops us; without a BLE wake it does not
+            // look for us again (1.0.29: never seen again in 53 s). Have the app advertise through the switch.
+            if (mac != null) askAppToWake(mac)
+            yielded = true
+            flipping = true
+            activeSeen = false
+            dispatchedAt = System.currentTimeMillis()
+            client.send(Cmd.setCoex(false), ttlMs = 10_000L)
+            val t0 = System.currentTimeMillis()
+            sawDownSince = 0L
+            var switched = false
+            while (System.currentTimeMillis() - t0 < 45_000L) {
+                if (cancelled()) {
+                    module.log(android.util.Log.INFO, Module.TAG, "send cancelled during the switch; Wi-Fi coexistence back on", null)
+                    yielded = false
+                    client.send(Cmd.setCoex(true), ttlMs = 10_000L)
+                    return
+                }
+                val waited = System.currentTimeMillis() - t0
+                if (statusAt > t0 && sessionOn == true && !coexWantedNow && (sawDownSince >= t0 || waited > 15_000L)) {
+                    switched = true
+                    break
+                }
+                client.send(Cmd.status(), ttlMs = 0)
+                try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+            }
+            if (!switched) {
+                // The send still goes out, on whatever channel the session comes back on; Wi-Fi must not stay
+                // paused for a switch that did not happen.
+                module.log(android.util.Log.WARN, Module.TAG, "the switch to 5 GHz did not finish in ${System.currentTimeMillis() - t0} ms; sending without it", null)
+                yielded = false
+                client.send(Cmd.setCoex(true), ttlMs = 10_000L)
+                return
+            }
+            // The restarted session has dropped every peer and forgotten that it was discovering. Discover again
+            // (that is what wakes the iPhone's AWDL on the new channel) and wait for the target to show up:
+            // sending before it is back fails with "timed out" when the connection to it gets no answer.
+            val up = System.currentTimeMillis()
+            client.send(Cmd.discover(true), ttlMs = 10_000L)
+            var back = mac == null
+            while (System.currentTimeMillis() - up < 20_000L) {
+                if (cancelled()) break
+                if (mac != null && (peerSeenAt[mac] ?: 0L) > up) { back = true; break }
+                if (mac == null && System.currentTimeMillis() - up >= 2_500L) break
+                try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+            }
+            // A short settle so the peer's addresses are in place before the connection.
+            if (mac != null && back) try { Thread.sleep(500) } catch (_: InterruptedException) { }
+            // Kept on until the send is over (see endSwitchDiscovery): the send needs the peer in place.
+            discoveringForSwitch = true
+            module.log(
+                android.util.Log.INFO, Module.TAG,
+                "on 5 GHz after ${System.currentTimeMillis() - t0} ms" + if (mac != null) (if (back) "; peer is back" else "; peer not seen yet, sending anyway") else "",
+                null,
+            )
+        } finally { flipping = false }
+    }
+
+    /**
+     * Bytes per second moved over anything but mobile data, both directions, sampled over a second. Uploads,
+     * calls and games count as much as downloads: the pause would cut them all.
+     */
+    private fun wifiTrafficRate(): Long = runCatching {
+        fun total(): Long {
+            val rx = android.net.TrafficStats.getTotalRxBytes() - android.net.TrafficStats.getMobileRxBytes().coerceAtLeast(0)
+            val tx = android.net.TrafficStats.getTotalTxBytes() - android.net.TrafficStats.getMobileTxBytes().coerceAtLeast(0)
+            return rx + tx
+        }
+        val a = total()
+        Thread.sleep(1_000)
+        (total() - a).coerceAtLeast(0)
+    }.getOrDefault(0L)
+
+    private const val FAST_SEND_MIN_BYTES = 100_000_000L
+    private const val BUSY_WIFI_BYTES_PER_S = 250_000L
 
     private fun maybeRestoreCoex() {
         if (!yielded) return
@@ -121,6 +318,7 @@ object Island {
         android.os.Handler(worker.looper).postDelayed({
             if (restoreAt == at && yielded && (activeSeen || System.currentTimeMillis() - dispatchedAt >= 90_000L) && sendTracks.isEmpty() && live.isEmpty()) {
                 yielded = false
+                endSwitchDiscovery()
                 module.log(android.util.Log.INFO, Module.TAG, "transfer over; Wi-Fi coexistence back on", null)
                 client.send(Cmd.setCoex(true), ttlMs = 10_000L)
             }
@@ -146,7 +344,7 @@ object Island {
     fun install(m: Module, application: Application, loader: ClassLoader) {
         module = m; app = application
         WireProgress.init(application)
-        yieldSends = runCatching { app.getSharedPreferences("airdrop_bridge", Context.MODE_PRIVATE).getBoolean("yield", true) }.getOrDefault(true)
+        yieldSends = runCatching { app.getSharedPreferences("airdrop_bridge", Context.MODE_PRIVATE).getBoolean("yield", false) }.getOrDefault(false)
         stamp()
         val bridge = openBridge(loader)
         try {
@@ -156,6 +354,8 @@ object Island {
         }
         client = DaemonClient(onConnected = ::onDaemonConnection, onEvent = ::onEvent, onRaw = ::relay)
         client.start()
+        if (bridge != null) runCatching { observeNativeReceive(loader, bridge) }
+            .onFailure { module.log(android.util.Log.WARN, Module.TAG, "Native receive observer unavailable", it) }
         cleanStaleSendDirs()
         try { SharePanel.install(m, app, loader, client, bridge) } catch (t: Throwable) { m.log(android.util.Log.ERROR, Module.TAG, "share panel setup failed", t) }
         runCatching { bridge?.close() }
@@ -165,6 +365,69 @@ object Island {
     }
 
     @Volatile private var wantDiscover = false
+    /** Whether the app's screens want the daemon discovering; the share panel must not stop it under them. */
+    val appWantsDiscovery get() = wantDiscover
+    private val native = NativeReceive()
+    internal fun nativeReceiving() = native.active(SystemClock.elapsedRealtime())
+
+    // Match OShare's own lifecycle messages, never the phone's payload or identity.
+    // Multiple versions obfuscate these method names differently.
+    private fun observeNativeReceive(loader: ClassLoader, bridge: DexKitBridge) {
+        val hooks = linkedMapOf<Method, Boolean>()
+        for ((marker, finished) in listOf(
+            "onMsgReceive onP2pConnected" to false,
+            "Receive task is negotiation!" to false,
+            "Receive task has been finished!" to true,
+        )) {
+            val hits = bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create().usingStrings(marker)))
+            for (hit in hits) {
+                val method = runCatching { hit.getMethodInstance(loader) }.getOrNull() ?: continue
+                // A shared handler containing both strings must not end the handoff early.
+                hooks[method] = finished && hooks[method] != false
+            }
+        }
+        var installed = 0
+        for ((method, finished) in hooks) runCatching {
+            module.hook(method).intercept(XposedInterface.Hooker { chain ->
+                runCatching { nativeSignal(finished) }
+                chain.proceed()
+            })
+            if (!finished) installed++
+        }
+        module.log(android.util.Log.INFO, Module.TAG, "OnePlus receive observers: $installed", null)
+    }
+
+    private val nativeHandler by lazy { android.os.Handler(worker.looper) }
+    private val resumeDiscovery = object : Runnable {
+        override fun run() {
+            if (nativeReceiving()) {
+                nativeHandler.postDelayed(this, 500)
+                return
+            }
+            SharePanel.resumeAfterReceive()
+            if (wantDiscover) client.send(Cmd.discover(true))
+        }
+    }
+
+    private fun nativeSignal(finished: Boolean) {
+        // Pausing Wi-Fi for a fast send makes OShare log the same lifecycle lines as a receive of its own.
+        // Taken for one, they stopped discovery mid-switch and the iPhone never came back on the new channel.
+        if (!finished && (flipping || yielded)) return
+        val at = SystemClock.elapsedRealtime()
+        val wasActive = native.active(at)
+        if (finished && !wasActive) return
+        native.signal(at, finished)
+        nativeHandler.post {
+            if (!wasActive && !finished) {
+                if (wantDiscover) client.send(Cmd.discover(false))
+                SharePanel.pauseForReceive()
+                module.log(android.util.Log.INFO, Module.TAG, "Yielding to native OnePlus receive", null)
+            }
+            relay(org.json.JSONObject().put("ev", "native_receive").put("at", at).put("finished", finished).toString())
+            nativeHandler.removeCallbacks(resumeDiscovery)
+            nativeHandler.postDelayed(resumeDiscovery, native.remaining(SystemClock.elapsedRealtime()))
+        }
+    }
 
     private fun onDaemonConnection(up: Boolean) {
         SharePanel.onConnection(up)
@@ -174,7 +437,7 @@ object Island {
             sawDownSince = System.currentTimeMillis()
             return
         }
-        if (wantDiscover) {
+        if (wantDiscover && !nativeReceiving()) {
             module.log(android.util.Log.INFO, Module.TAG, "daemon is back; asking for discovery again", null)
             client.send(Cmd.discover(true))
         }
@@ -222,7 +485,7 @@ object Island {
         )
         for (m in specs) {
             module.hook(m).intercept(XposedInterface.Hooker { chain ->
-                if (chain.getArg(1) != SHARE_STATE_KEY) return@Hooker chain.proceed()
+                if (nativeReceiving() || chain.getArg(1) != SHARE_STATE_KEY) return@Hooker chain.proceed()
                 val v = chain.getArg(2)
                 val shown = v?.toString()
                 noteWriter(shown)
@@ -285,6 +548,7 @@ object Island {
     }
 
     private fun checkSession() {
+        if (nativeReceiving()) return
         lastShareSeen = shareState
         when (lastShareSeen) {
             2 -> if (inFlight()) {
@@ -304,6 +568,7 @@ object Island {
         android.os.Handler(worker.looper).postDelayed({
             var tries = 0
             while (tries < 4) {
+                if (nativeReceiving()) return@postDelayed
                 putShareState(1)
                 if (shareState == 1) return@postDelayed
                 tries++
@@ -374,9 +639,17 @@ object Island {
                         val on = i.getBooleanExtra("on", false)
                         module.log(android.util.Log.INFO, Module.TAG, "app asked to discover=$on", null)
                         wantDiscover = on
-                        client.send(Cmd.discover(on), ttlMs = 15_000L)
+                        // The open share panel still needs the daemon's discovery.
+                        if (!on && !com.airdrop.android.daemon.mayStopDaemonDiscovery(SharePanel.isScanning)) Unit
+                        else if (!on || !nativeReceiving()) client.send(Cmd.discover(on), ttlMs = 15_000L)
                     }
-                    "cancel" -> i.getStringExtra("mac")?.let { client.send(Cmd.cancel(it)) }
+                    "cancel" -> i.getStringExtra("mac")?.let {
+                        cancelledAt[it] = System.currentTimeMillis()
+                        preparing.remove(it)?.cancel()
+                        client.send(Cmd.cancel(it))
+                        // Sent but not yet reported: nothing else would put coexistence back before the fallback.
+                        abandonStepAside()
+                    }
                     "policy" -> setYield(i.getBooleanExtra("yield", true))
                     "send" -> handleSend(i)
                     "answer" -> {
@@ -388,6 +661,21 @@ object Island {
                         }
                     }
                     "open" -> relayShow(i.getStringExtra("name"), i.getBooleanExtra("folder", false))
+                    // What only the app knows: the Apple ID's contact hashes for our BLE wake, the Contacts
+                    // Only devices its search found, and the listed devices that no longer answer.
+                    "identity" -> {
+                        com.airdrop.android.ble.BleWakeAdvertiser.setContactHashes(i.getStringExtra("hashes"))
+                        val peers = runCatching { org.json.JSONArray(i.getStringExtra("peers") ?: "[]") }.getOrNull()
+                        val list = if (peers == null) emptyList() else (0 until peers.length()).mapNotNull { n ->
+                            peers.optJSONObject(n)?.let { o -> o.optString("mac").takeIf { it.isNotBlank() }?.let { it to o.optString("name") } }
+                        }
+                        SharePanel.setIdentity(list, i.getStringArrayListExtra("absent")?.toSet().orEmpty())
+                    }
+                    // Progress of a send the app runs for the panel (an Apple ID send), shown like the daemon's.
+                    "event" -> i.getStringExtra("json")?.let { json ->
+                        runCatching { onEvent(com.airdrop.android.daemon.parseEvent(org.json.JSONObject(json))) }
+                            .onFailure { module.log(android.util.Log.WARN, Module.TAG, "bad event from the app", it) }
+                    }
                 }
             }
         }
@@ -399,7 +687,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix13-keepalive"
+    private const val BUILD = "fix31-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -447,35 +735,62 @@ object Island {
         val clip = i.clipData
         val uris = if (clip == null) emptyList() else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
         val text = i.getStringExtra("text").orEmpty()
+        val asked = System.currentTimeMillis()
+        val cancelled = { (cancelledAt[mac] ?: 0L) >= asked }
         relay(org.json.JSONObject().put("ev", "transfer").put("mac", mac).put("state", "asking").toString())
         stager.execute {
-            val box = File(app.cacheDir, "owly-send/${System.currentTimeMillis()}").apply { mkdirs() }
+            val box = File(app.cacheDir, "owly-send/${java.util.UUID.randomUUID()}").apply { mkdirs() }
             val paths = ArrayList<String>()
+            val copy = com.airdrop.android.daemon.SendPreparation()
+            preparing[mac] = copy
+            if (cancelled()) copy.cancel()
             try {
+                val used = HashSet<String>()
+                // Files the app found in shared storage: root reads them in place, so only a link is made.
+                val directNames = i.getStringArrayListExtra("direct_names").orEmpty()
+                val directPaths = i.getStringArrayListExtra("direct_paths").orEmpty()
+                for ((name, target) in directNames.zip(directPaths)) {
+                    if (!com.airdrop.android.daemon.daemonReadsInPlace(target)) error("refusing a direct path outside shared storage")
+                    val link = File(box, uniqueName(used, name))
+                    android.system.Os.symlink(target, link.path)
+                    paths += link.path
+                }
                 for (uri in uris) {
-                    val f = uniqueFile(box, nameOf(uri))
+                    // Copied, not linked: the daemon resolves links and refuses anything in the app's own cache.
+                    if (cancelled()) error("cancelled")
+                    val f = File(box, uniqueName(used, nameOf(uri)))
                     val input = app.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
-                    input.use { s -> f.outputStream().use { o -> s.copyTo(o, 256 * 1024) } }
+                    copy.copy(input, f)
                     paths += f.path
                 }
             } catch (t: Throwable) {
-                module.log(android.util.Log.WARN, Module.TAG, "can't read the shared files", t)
                 box.deleteRecursively()
-                failSend(mac, "Could not read the shared file")
+                if (cancelled()) {
+                    module.log(android.util.Log.INFO, Module.TAG, "send cancelled while its files were being read", null)
+                } else {
+                    module.log(android.util.Log.WARN, Module.TAG, "can't read the shared files", t)
+                    failSend(mac, "Could not read the shared file")
+                }
+                return@execute
+            } finally {
+                preparing.remove(mac, copy)
+            }
+            if (cancelled()) {
+                box.deleteRecursively()
                 return@execute
             }
             val urls = ArrayList<String>()
             if (text.isNotEmpty()) {
                 if (com.airdrop.android.daemon.isWebUrl(text)) urls += text
-                else paths += File(box, "text.txt").apply { writeText(text) }.path
+                else paths += uniqueFile(box, "text.txt").apply { writeText(text) }.path
             }
             if (paths.isEmpty() && urls.isEmpty()) {
                 box.deleteRecursively()
                 failSend(mac, "Nothing to send")
                 return@execute
             }
-            dispatchSend(mac, paths, urls) {
-                module.log(android.util.Log.WARN, Module.TAG, "send to $mac never reached the daemon", null)
+            dispatchSend(mac, paths, urls, totalBytes = i.getLongExtra("total_bytes", -1L), asked = asked) {
+                module.log(android.util.Log.WARN, Module.TAG, "send to ${com.airdrop.android.daemon.Redact.mac(mac)} never reached the daemon", null)
                 failSend(mac, "The AirDrop service is not responding")
             }
         }
@@ -488,17 +803,35 @@ object Island {
         return u.lastPathSegment?.substringAfterLast('/') ?: "shared-file"
     }
 
-    internal fun uniqueFile(dir: File, name: String): File {
+    /** Distinct names inside one send: the daemon refuses two items with the same name. */
+    internal fun uniqueName(used: MutableSet<String>, name: String): String {
+        val clean = com.airdrop.android.daemon.safeName(name.replace('/', '_'))
+        var candidate = clean; var n = 1
+        val stem = clean.substringBeforeLast('.', clean)
+        val ext = clean.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+        // Apple devices treat names case-insensitively: "A.jpg" and "a.jpg" are one name to them.
+        while (!used.add(candidate.lowercase())) candidate = "$stem ($n)$ext".also { n++ }
+        return candidate
+    }
+
+    internal fun uniqueFile(dir: File, rawName: String): File {
+        val name = com.airdrop.android.daemon.safeName(rawName.replace('/', '_'))
         var f = File(dir, name); var n = 1
         val stem = name.substringBeforeLast('.', name)
         val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
-        while (f.exists()) f = File(dir, "$stem ($n)$ext").also { n++ }
+        // The link itself, not what it points to: a link to an unreadable file must still count as taken.
+        while (java.nio.file.Files.exists(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) f = File(dir, "$stem ($n)$ext").also { n++ }
         return f
     }
 
     private val RELAYED = setOf(
-        "peers", "transfer", "incoming", "receiving", "received", "urls", "withdrawn", "failed", "show", "wake", "pong", "search",
+        "native_receive",
+        "peers", "transfer", "incoming", "receiving", "received", "urls", "withdrawn", "failed", "show", "wake", "send_wake", "pong", "search",
+        "identity_send", "identity_cancel",
     )
+
+    /** Sends one event line to the app, the way daemon events reach it. */
+    fun relayToApp(json: String) = relay(json)
 
     private val lastRelayAt = ConcurrentHashMap<String, Long>()
     @Volatile private var lastRelayLog = 0L
@@ -524,14 +857,14 @@ object Island {
                 lastRelayAt[key] = now
                 if (!progress || now - lastRelayLog > 2_000L) {
                     lastRelayLog = now
-                    module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: $line", null)
+                    module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: ${com.airdrop.android.daemon.Redact.json(line)}", null)
                 }
             } else if (ev in RELAYED) {
-                module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: $line", null)
+                module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: ${com.airdrop.android.daemon.Redact.json(line)}", null)
             } else if (line != lastQuietLine) {
                 // Status answers repeat every few seconds; one unchanged line in the log is enough.
                 lastQuietLine = line
-                module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: $line", null)
+                module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: ${com.airdrop.android.daemon.Redact.json(line)}", null)
             }
             if (ev !in RELAYED) return
             var line = line
@@ -552,7 +885,7 @@ object Island {
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             app.sendBroadcast(i)
         } catch (t: Throwable) {
-            module.log(android.util.Log.WARN, Module.TAG, "could not relay $line", t)
+            module.log(android.util.Log.WARN, Module.TAG, "could not relay ${com.airdrop.android.daemon.Redact.json(line)}", t)
         }
     }
 
@@ -580,8 +913,10 @@ object Island {
             if (card == null && sendCard != null) hookCardButtons(loader)
             if (card != null) {
                 hookCardButtons(loader)
-                CardProbe.install(module, app, loader)
-                CardDataProbe.install(module, loader)
+                if (CARD_PROBES) {
+                    CardProbe.install(module, app, loader)
+                    CardDataProbe.install(module, loader)
+                }
                 module.log(android.util.Log.INFO, Module.TAG, "using the live-activity card", null)
             } else {
                 module.log(android.util.Log.WARN, Module.TAG, "live card not found, falling back to the full-screen dialog", null)
@@ -601,6 +936,7 @@ object Island {
             "call", String::class.java, String::class.java, android.os.Bundle::class.java,
         )
         module.hook(call).intercept(XposedInterface.Hooker { chain ->
+            if (nativeReceiving()) return@Hooker chain.proceed()
             val method = runCatching { chain.getArg(0) as? String }.getOrNull()
             val arg = runCatching { chain.getArg(1) as? String }.getOrNull()
             val extras = runCatching { chain.getArg(2) as? android.os.Bundle }.getOrNull()
@@ -610,8 +946,8 @@ object Island {
 
             module.log(
                 android.util.Log.INFO, Module.TAG,
-                "card call method=$method arg=$arg event=$event waiting=$waiting live=${live.keys} " +
-                    "extras=${CardProbe.dumpBundle(extras)}",
+                "card call method=$method arg=${com.airdrop.android.daemon.Redact.text(arg.toString())} event=$event " +
+                    "waiting=$waiting live=${live.keys} extras=${extras?.keySet()?.sorted()}",
                 null,
             )
 
@@ -679,7 +1015,7 @@ object Island {
         module.hook(m).intercept(XposedInterface.Hooker { chain ->
             val asked = chain.getArg(1) as Int
             val corrected = chain.proceed() as Int
-            if (coexActive && asked == 1 && corrected != 1) {
+            if (!nativeReceiving() && coexActive && asked == 1 && corrected != 1) {
                 runCatching {
                     val ctx = chain.getArg(0) as android.content.Context
                     android.provider.Settings.System.putInt(ctx.contentResolver, "oshare_state", 1)
@@ -739,16 +1075,17 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "offered the card's Open button ($pushed push(es))", null)
     }
 
-    private const val RECEIVED_DIR = "primary:Download/Owly"
+    private const val RECEIVED_DIR = "primary:Download/AirDrop"
     private const val STORAGE = "com.android.externalstorage.documents"
 
+    /**
+     * The app knows where received files were moved to (Download/AirDrop or the folders the user chose), so
+     * it is asked to show them; the module opens Download/AirDrop itself only if the app cannot be reached.
+     */
     private fun relayShow(name: String?, folder: Boolean) {
-        val path = if (folder || name.isNullOrBlank()) null else "Download/Owly/$name"
-        if (path != null) {
-            module.log(android.util.Log.INFO, Module.TAG, "asking the app to show $name", null)
-            relay(org.json.JSONObject().put("ev", "show").put("path", path).toString())
-            return
-        }
+        val path = if (folder || name.isNullOrBlank()) "" else "Download/Owly/$name"
+        module.log(android.util.Log.INFO, Module.TAG, if (path.isEmpty()) "asking the app to show the folder" else "asking the app to show ${com.airdrop.android.daemon.Redact.file(name.orEmpty())}", null)
+        if (runCatching { relay(org.json.JSONObject().put("ev", "show").put("path", path).toString()) }.isSuccess) return
         val dir = android.provider.DocumentsContract.buildDocumentUri(STORAGE, RECEIVED_DIR)
         if (!showFolder(dir)) {
             module.log(android.util.Log.ERROR, Module.TAG, "cannot show the received folder either", null)
@@ -769,7 +1106,7 @@ object Island {
         )
         true
     }.getOrElse {
-        module.log(android.util.Log.WARN, Module.TAG, "cannot open Download/Owly either", it)
+        module.log(android.util.Log.WARN, Module.TAG, "cannot open Download/AirDrop either", it)
         false
     }
 
@@ -785,7 +1122,7 @@ object Island {
             val method: Method = md.getMethodInstance(loader) ?: continue
             module.hook(method).intercept(XposedInterface.Hooker { chain ->
                 val id = current
-                if (id >= 0 && live.containsKey(id)) {
+                if (!nativeReceiving() && id >= 0 && live.containsKey(id)) {
                     client.send(Cmd.answer(id, accept))
                     if (!accept) { live.remove(id); current = -1 }
                     try { chain.proceed() } catch (t: Throwable) { null }
@@ -811,7 +1148,7 @@ object Island {
                     lastPercent = -1
                     val c = card
                     if (c != null) askCard(c, inc) else show(askIntent(inc))
-                    module.log(android.util.Log.INFO, Module.TAG, "incoming from ${inc.from}; live card raised", null)
+                    module.log(android.util.Log.INFO, Module.TAG, "incoming from ${com.airdrop.android.daemon.Redact.name(inc.from)}; live card raised", null)
                 }
                 is Event.Receiving -> {
                     if (e.received > 0) keepSession(TRANSFER_HOLD_MS)
@@ -841,28 +1178,32 @@ object Island {
                 }
                 is Event.UrlsReceived -> {
                     keepUntil = 0
+                    if (current == e.id) current = -1
                     live.remove(e.id) ?: return
                     val c = card
                     if (c != null) c.done(app) else show(stateIntent(S_DONE).putExtra("key_mime_type", "http/*"))
                 }
-                is Event.Withdrawn -> { keepUntil = 0; if (live.remove(e.id) != null) { val c = card; if (c != null) c.senderCancelled(app) else show(stateIntent(S_CANCELLED)) } }
-                is Event.Failed -> { keepUntil = 0; if (live.remove(e.id) != null) { val c = card; if (c != null) c.failed(app) else show(stateIntent(S_FAILED)) } }
+                is Event.Withdrawn -> { keepUntil = 0; if (current == e.id) current = -1; if (live.remove(e.id) != null) { val c = card; if (c != null) c.senderCancelled(app) else show(stateIntent(S_CANCELLED)) } }
+                is Event.Failed -> { keepUntil = 0; if (current == e.id) current = -1; if (live.remove(e.id) != null) { val c = card; if (c != null) c.failed(app) else show(stateIntent(S_FAILED)) } }
                 is Event.Transfer -> {
                     keepSession(TRANSFER_HOLD_MS)
+                    askState[e.out.mac] = e.out.state
+                    if (e.out.state == SendState.Asking) keepAwakeWhileAsking(e.out.mac)
                     runCatching { onSendEvent(e.out) }.onFailure { module.log(android.util.Log.WARN, Module.TAG, "send card update failed", it) }
                     maybeRestoreCoex()
                     val nowLog = System.currentTimeMillis()
                     if (e.out.state != SendState.Sending || nowLog - lastOutgoingLog > 2_000L) {
                         lastOutgoingLog = nowLog
-                        module.log(android.util.Log.INFO, Module.TAG, "outgoing ${e.out.state} ${e.out.sent}/${e.out.total} to ${e.out.mac}${e.out.error.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""}", null)
+                        module.log(android.util.Log.INFO, Module.TAG, "outgoing ${e.out.state} ${e.out.sent}/${e.out.total} to ${com.airdrop.android.daemon.Redact.mac(e.out.mac)}${e.out.error.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""}", null)
                     }
                 }
                 is Event.Peers -> {
-                    e.peers.forEach { peerNames[it.mac] = it.name }
+                    val seen = System.currentTimeMillis()
+                    e.peers.forEach { peerNames[it.mac] = it.name; peerSeenAt[it.mac] = seen }
                     module.log(
                     android.util.Log.INFO,
                     Module.TAG,
-                    "discovery returned ${e.peers.size}: " + e.peers.joinToString { "${it.name}/${it.mac}" },
+                    "discovery returned ${e.peers.size}: " + e.peers.joinToString { "${com.airdrop.android.daemon.Redact.name(it.name)}/${com.airdrop.android.daemon.Redact.mac(it.mac)}" },
                     null,
                 )
                 }
@@ -890,7 +1231,7 @@ object Island {
                 if (live.remove(i.id) != null) { client.send(Cmd.answer(i.id, false)); if (current == i.id) current = -1 }
             }
             c.show(app)
-            module.log(android.util.Log.INFO, Module.TAG, "raised the live card for ${i.from}", null)
+            module.log(android.util.Log.INFO, Module.TAG, "raised the live card for ${com.airdrop.android.daemon.Redact.name(i.from)}", null)
         } catch (t: Throwable) {
             module.log(android.util.Log.WARN, Module.TAG, "live card unavailable, using the dialog", t)
             show(askIntent(i))

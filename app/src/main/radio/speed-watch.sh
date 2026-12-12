@@ -100,6 +100,7 @@ counter() {
 }
 
 idx=$TOP
+chan=""
 mode=discover
 applied=""
 session=""
@@ -133,20 +134,73 @@ rsettle=0
 rsaved_idx=0
 rsaved_at=0
 
+# Only what the daemon added to its log since the last look is searched; see the
+# same function in owly-watch.sh.
+LOG_SEEN=0
+LAST_SESSION=""
+scan_log() {
+    size=$(stat -c %s "$LOG" 2>/dev/null)
+    case "$size" in ''|*[!0-9]*) size=0 ;; esac
+    if [ "$size" -lt "$LOG_SEEN" ]; then LOG_SEEN=0; LAST_SESSION=""; fi
+    [ "$size" -gt "$LOG_SEEN" ] || return 0
+    from=$((LOG_SEEN - 4096))
+    [ "$from" -lt 0 ] && from=0
+    line=$(tail -c +$((from + 1)) "$LOG" 2>/dev/null | grep -a -e 'session up as' -e 'session down' | tail -n 1)
+    LOG_SEEN=$size
+    [ -n "$line" ] && LAST_SESSION=$line
+    return 0
+}
+
 reset_window() { win_n=0; win_sum=0; settle=$SETTLE; }
 
 apply_rate() {
-    # $1 = "pre gi mcs nss", $2 = label
-    key="$session|$1"
+    # $1 = "pre gi mcs nss", $2 = label, $3 = bandwidth (0 = 20 MHz, 1 = 40, 2 = 80)
+    rbw=${3:-0}
+    key="$session|$1|$rbw"
     [ "$key" = "$applied" ] && return 0
     index=$(cat "$NET/wonder0/ifindex" 2>/dev/null)
     [ -n "$index" ] && [ "$index" = "${session%%:*}" ] || return 1
     set -- $1 "$2"
-    if "$MODDIR/bin/speed-vcmd" wonder0 3 "$1" "$2" "$3" "$4" >> "$OUT" 2>&1; then
+    if "$MODDIR/bin/speed-vcmd" wonder0 3 "$1" "$2" "$3" "$4" "$rbw" >> "$OUT" 2>&1; then
         applied="$key"
-        note "applied $5 rate (preamble=$1 gi=$2 mcs=$3 nss=$4) for interface $index"
+        note "applied $5 rate (preamble=$1 gi=$2 mcs=$3 nss=$4 bw=$(width_name "$rbw")) for interface $index"
         return 0
     fi
+    return 1
+}
+
+# Wide sends (experiment). With /data/adb/owly/wide present, a send on channel
+# 149 widens the radio to 80 MHz (or 40 MHz if the file holds "1") and sends at
+# that width; everything else, and every other channel, stays at 20 MHz, which
+# caps a send near 10 MB/s. Remove the file to go back. Whether the MediaTek side
+# accepts the wider settings shows in speed-watch.log.
+WIDE=$S/wide
+width=0
+width_checked=0
+width_name() {
+    case "$1" in 1) echo 40MHz ;; 2) echo 80MHz ;; *) echo 20MHz ;; esac
+}
+wanted_width() {
+    [ "$mode" = send ] && [ -f "$WIDE" ] && [ "$chan" = 149 ] || { echo 0; return; }
+    case "$(tr -d ' \t\r\n' < "$WIDE" 2>/dev/null)" in 1) echo 1 ;; *) echo 2 ;; esac
+}
+set_width() {
+    # The daemon can set the channel back to 20 MHz on its own; while wide, check every 5 s.
+    if [ "$1" = "$width" ]; then
+        [ "$1" = 0 ] && return 0
+        [ $((t - width_checked)) -lt 5 ] && return 0
+    fi
+    [ "$1" != 0 ] && [ "$t" -lt "${width_refused_until:-0}" ] && return 1
+    width_checked=$t
+    # Narrowing only means something on 149; elsewhere the channel was set afresh at 20 MHz.
+    if [ "$1" = 0 ] && [ "$chan" != 149 ]; then width=0; return 0; fi
+    if "$MODDIR/bin/speed-vcmd" wonder0 1 5745 "$1" >> "$OUT" 2>&1; then
+        [ "$1" != "$width" ] && note "channel 149 set to $(width_name "$1")"
+        width=$1
+        return 0
+    fi
+    note "the radio refused $(width_name "$1") on channel 149; staying at 20 MHz for 30 s"
+    width_refused_until=$((t + 30))
     return 1
 }
 
@@ -271,7 +325,10 @@ while :; do
         session=""; session_ok=""
     elif [ "${session%%:*}" != "$index" ] || [ -z "$session_ok" ] || [ $((tick % 5)) -eq 0 ]; then
         wanted=$(settings get system oshare_state 2>/dev/null)
-        event=$(grep -a -e 'session up as' -e 'session down' "$LOG" 2>/dev/null | tail -1)
+        scan_log
+        event=$LAST_SESSION
+        [ "${session%%:*}" != "$index" ] && width=0
+        chan=$(iw dev wonder0 info 2>/dev/null | sed -n 's/.*channel \([0-9]*\).*/\1/p' | head -n 1)
         session="$index:$event"
         case "$event" in *'session up as'*) session_ok=1 ;; *) session_ok="" ;; esac
     fi
@@ -313,10 +370,22 @@ while :; do
                     if [ "$win_n" -ge "$WINDOW" ]; then
                         goodput=$((win_sum / win_n))
                         win_n=0; win_sum=0
+                        if [ "$width" != 0 ] && [ "$goodput" -lt "$COLLAPSE" ]; then
+                            wide_bad=$(( ${wide_bad:-0} + 1 ))
+                            if [ "$wide_bad" -ge 2 ]; then
+                                note "$(width_name "$width") send collapsed ($((goodput / 1000)) kB/s); back to 20 MHz for 10 minutes"
+                                width_refused_until=$((t + 600)); wide_bad=0
+                            fi
+                        else
+                            wide_bad=0
+                        fi
                         judge "$goodput"
                     fi
                 fi
-                apply_rate "$(rate_of "$idx")" send
+                bw=$(wanted_width)
+                if [ "$bw" != 0 ] && ! set_width "$bw"; then bw=0; fi
+                [ "$bw" = 0 ] && set_width 0
+                apply_rate "$(rate_of "$idx")" send "$bw"
                 ;;
             receive)
                 if [ "$rsettle" -gt 0 ]; then
@@ -329,9 +398,10 @@ while :; do
                         judge_receive "$goodput"
                     fi
                 fi
+                set_width 0
                 apply_rate "$(recv_rate_of "$ridx")" receive
                 ;;
-            *) apply_rate "$DISCOVER" discover ;;
+            *) set_width 0; apply_rate "$DISCOVER" discover ;;
         esac
     fi
 

@@ -24,17 +24,39 @@ for pid in $pids; do
     tries=0
     while kill -0 "$pid" 2>/dev/null; do
         [ "$tries" -lt 10 ] || { echo "Radio process $pid did not stop"; exit 1; }
+        [ "$tries" = 5 ] && kill -9 "$pid" 2>/dev/null
         sleep 1; tries=$((tries + 1))
     done
 done
+# The app's Apple ID proxy and its redirect: they belong to the app, not this directory.
+for proc in /proc/[0-9]*/cmdline; do
+    args=$(tr '\000' ' ' < "$proc" 2>/dev/null)
+    case "$args" in
+        *libairid.so\ proxy*) pid=${proc#/proc/}; pid=${pid%/cmdline}; [ "$pid" = "$$" ] || kill -9 "$pid" 2>/dev/null ;;
+    esac
+done
+n=0
+while [ "$n" -lt 5 ] && ip6tables -w -t mangle -D PREROUTING -i awdl0 -p tcp --dport 8770 -j TPROXY --on-port 8780 2>/dev/null; do
+    n=$((n + 1))
+done
 if [ -f "$D/bin/stack.sh" ]; then
     sh "$D/bin/stack.sh" down || { echo 'Radio did not stop; installation retained'; exit 1; }
+fi
+if [ -f "$S/stack/tcp-saved" ]; then
+    while read -r k v; do
+        [ -n "$v" ] || continue
+        case "$k" in
+            tcp_*) echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null ;;
+            core/*|ipv4/tcp_*) echo "$v" > "/proc/sys/net/$k" 2>/dev/null ;;
+        esac
+    done < "$S/stack/tcp-saved"
+    rm -f "$S/stack/tcp-saved"
 fi
 [ -f "$S/wifi-was-on" ] && [ "$(settings get global wifi_on)" != 1 ] && svc wifi enable
 settings put system oshare_state "$orig"
 settings delete global airdrop_awdl_tx
 settings delete global airdrop_island_stamp
-# Shared /data/adb/owly, /data/etc, old installations and logs are retained.
+# Shared /data/adb/owly, /data/etc and logs are retained; leftover copies of earlier installs are not.
 if [ -f "$BOOT" ] && grep -q -F "$D/service.sh" "$BOOT"; then
     rm -f "$BOOT" || exit 1
 fi
@@ -44,5 +66,6 @@ if [ -f "$SPEED_BOOT" ] && grep -q -F "$D/" "$SPEED_BOOT"; then
 fi
 rm -f "/data/user/0/$SHARE/files/$TOKEN"
 rm -rf "$D" || exit 1
+rm -rf "$D".old.* "$D".boot-old.* "$D".failed.* 2>/dev/null
 [ ! -e "$D" ] || exit 1
 echo SKY_REMOVED
