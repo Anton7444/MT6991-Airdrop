@@ -138,10 +138,10 @@ def hasty_ask(daemon: bytes) -> bytes:
     pack_into("<Q", original, ASK_TIMEOUT, 20)
     return bytes(original)
 
-# Channels a profile can be built for besides the daemon's own 149. 48 is the
-# experimental one: the 5 GHz channel the owner's Wi-Fi sits on, so the chip has
-# nothing to switch; whether an iPhone keeps AWDL there is not known.
-PROFILE_CHANNELS = (6, 48)
+# Channels a profile can be built for besides the daemon's own 149. AWDL uses
+# only 6, 44 and 149, and the daemon has no frequency for any other channel
+# (a profile for 48 never brought a session up).
+PROFILE_CHANNELS = (6,)
 
 def channel_daemon(daemon: bytes, channel: int) -> bytes:
     sites = (
@@ -161,8 +161,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.19-mt6991",
-        "versionCode=118",
+        "version=1.0.20-mt6991",
+        "versionCode=119",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",

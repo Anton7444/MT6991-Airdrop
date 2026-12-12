@@ -13,12 +13,13 @@ with ZipFile(radio.parent / "assets/radio-mt6991.zip") as archive:
         assert archive.read(name) == (radio / Path(name).name).read_bytes(), name
     from struct import unpack_from
     mov = lambda reg, ch: (0x52800000 | reg | (ch << 5)).to_bytes(4, "little")
-    for channel in (6, 48):
+    for channel in (6,):
         profile = archive.read(f"profiles/{channel}/owly")
         assert profile[0x66068:0x6606C] == profile[0xD0308:0xD030C] == mov(0, channel), f"profile {channel}"
         assert profile[0x66238:0x6623C] == profile[0x11F208:0x11F20C] == mov(4, channel), f"profile {channel}"
         assert archive.read(f"profiles/{channel}/owly_coex.ko") == archive.read("owly_coex.ko")
-    for daemon in (archive.read("owly"), archive.read("profiles/6/owly"), archive.read("profiles/48/owly")):
+    assert not any(n.startswith("profiles/48/") for n in archive.namelist()), "no 48 profile"
+    for daemon in (archive.read("owly"), archive.read("profiles/6/owly")):
         # An iPhone answers /Ask only after its owner taps Accept (see patient_ask).
         assert unpack_from("<QQ", daemon, 0x648480) == (16, 120), "ask timeout"
         # Gallery files go out through links into shared storage (see shared_storage_outbox).

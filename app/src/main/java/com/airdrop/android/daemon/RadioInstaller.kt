@@ -315,9 +315,10 @@ object RadioInstaller {
             "else echo \"NOT RUNNING (pid file: \${w:-none})\"; fi; " +
             "echo \"wifi \$(iw dev wlan0 link 2>/dev/null | grep -E 'freq|signal' | tr '\n' ' ')\"; " +
             "echo \"policy-5ghz \$([ -f /data/adb/owly/policy-5ghz ] && echo yes || echo no) coex-on \$([ -f /data/adb/owly/coex-on ] && echo yes || echo no)\"; echo; " +
-            "echo '== daemon (last stats and events)'; t=\$(tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null); " +
-            "printf '%s\\n' \"\$t\" | grep -a STATS | tail -n 3; printf '%s\\n' \"\$t\" | grep -a -v STATS | tail -n 40; echo; " +
-            "echo '== watchdog'; tail -n 25 /data/adb/owly/stack/watch.log; echo; " +
+            "echo '== daemon (last stats and events)'; " +
+            "tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null | grep -a STATS | tail -n 3; " +
+            "tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null | grep -a -v STATS | tail -n 60; echo; " +
+            "echo '== watchdog'; tail -n 40 /data/adb/owly/stack/watch.log; echo; " +
             "echo '== rate'; tail -n 8 /data/adb/owly/stack/speed-watch.log; echo; " +
             "echo '== files'; ls -la $DIR 2>&1 | head -12; echo; " +
             "for f in $START_LOG /data/adb/owly/stderr.log /data/adb/owly/stack/stack.log; do " +
@@ -405,7 +406,7 @@ object RadioInstaller {
     }
 
     /**
-     * The Wi-Fi frequency in MHz (0 when not connected) and the channel the AirDrop daemon runs on (6, 48 or 149;
+     * The Wi-Fi frequency in MHz (0 when not connected) and the channel the AirDrop daemon runs on (6 or 149;
      * 0 when it is not running), in one root shell.
      */
     fun radioChannels(): Pair<Int, Int> {
@@ -418,7 +419,6 @@ object RadioInstaller {
         val exes = out.lines().filter { it.startsWith("E ") }.map { it.removePrefix("E ").trim() }
         val ch = when {
             exes.any { it.contains("/profiles/6/") } -> 6
-            exes.any { it.contains("/profiles/48/") } -> 48
             exes.any { it.endsWith("/owly") } -> 149
             else -> 0
         }
@@ -493,12 +493,12 @@ object RadioInstaller {
         )
     }
 
-    /** Pins the AirDrop channel to 6, 149 or 48 (experimental) for the watchdog, or (null) leaves the choice to it. */
+    /** Pins the AirDrop channel to 6 or 149 for the watchdog, or (null) leaves the choice to it. */
     fun syncChannelPin(pin: String?) {
         val f = "/data/adb/owly/channel-pin"
         suDetached(
             "[ -d /data/adb/owly ] || exit 0; " +
-                if (pin == "6" || pin == "149" || pin == "48") "[ \"\$(cat $f 2>/dev/null)\" = $pin ] || echo $pin > $f" else "rm -f $f",
+                if (pin == "6" || pin == "149") "[ \"\$(cat $f 2>/dev/null)\" = $pin ] || echo $pin > $f" else "rm -f $f",
         )
     }
 

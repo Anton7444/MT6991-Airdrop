@@ -39,7 +39,6 @@ REFRESH_AT=480
 SESSION_GRACE_SKIPS=2
 
 PROFILE_6=$MODDIR/profiles/6/owly
-PROFILE_48=$MODDIR/profiles/48/owly
 # Where a fast send left Wi-Fi: its 5 GHz frequency before it stepped aside.
 WIFI5_FILE=$STATE/wifi-5g
 STEP_BACK_FOR=90      # seconds after a fast send in which that is trusted
@@ -54,8 +53,9 @@ step_back_until=0
 #   Wi-Fi on 2.4 GHz    -> 149 (other band, full speed)
 #   Wi-Fi off           -> 149
 # channel-pin (written by the app) overrides this with 6 or 149, for Macs whose
-# AWDL can only listen on one channel, or with the experimental 48 (Wi-Fi's own
-# channel on the owner's router; whether an iPhone follows is untested). With the
+# AWDL can only listen on one channel. AWDL lives on 6, 44 and 149 only: the
+# daemon has no frequency for anything else, so a stale "48" pin (from 1.0.26)
+# is removed and the choice goes back to the rule above. With the
 # "faster sends" option a send turns coexistence off for its duration, which
 # moves it to 149 and pauses Wi-Fi until the send is over.
 wifi_freq() { iw dev wlan0 link 2>/dev/null | awk '/^[[:space:]]*freq:/ { print int($2); exit }'; }
@@ -63,7 +63,7 @@ preferred_channel() {
     case "$(cat "$S/channel-pin" 2>/dev/null)" in
         6) [ -x "$PROFILE_6" ] && { echo 6; return; } ;;
         149) echo 149; return ;;
-        48) [ -x "$PROFILE_48" ] && { echo 48; return; } ;;
+        48) rm -f "$S/channel-pin" ;;
     esac
     [ -x "$PROFILE_6" ] || { echo 149; return; }
     # Coexistence off: the app's "faster sends" option has Wi-Fi step aside for a
@@ -320,7 +320,6 @@ start_owly() {
     rmmod owly_coex 2>/dev/null
     daemon=$MODDIR/owly
     [ "$CH" = 6 ] && daemon=$PROFILE_6
-    [ "$CH" = 48 ] && daemon=$PROFILE_48
     if command -v nice >/dev/null 2>&1; then
         setsid nice -n -5 "$daemon" android-daemon >> "$DAEMON_LOG" 2>&1 &
     else
@@ -330,12 +329,21 @@ start_owly() {
 
 stop_owly() {
     pkill -x owly 2>/dev/null
-    remaining=20
+    remaining=30
     while pidof owly >/dev/null 2>&1; do
-        [ "$remaining" -gt 0 ] || return 1
+        if [ "$remaining" -le 0 ]; then
+            # A daemon stuck in bring-up ignores SIGTERM; left running it holds the
+            # radio and every rebuild after it fails.
+            [ -n "${killed_hard:-}" ] && { killed_hard=""; return 1; }
+            log "owly ignored SIGTERM for 3 s; killing it"
+            pkill -9 -x owly 2>/dev/null
+            killed_hard=1
+            remaining=20
+        fi
         sleep 0.1
         remaining=$((remaining - 1))
     done
+    killed_hard=""
 }
 
 airdrop_connection_open() {
@@ -393,7 +401,7 @@ reclaim_due() {
     [ $(( $(now) - on24_since )) -ge "$after" ] || return 1
     [ "$(now)" -ge "$reclaim_next" ] || return 1
     # A 149 pin asks for 5 GHz on purpose; a fast send has Wi-Fi paused on purpose.
-    case "$(cat "$S/channel-pin" 2>/dev/null)" in 149|48) return 1 ;; esac
+    [ "$(cat "$S/channel-pin" 2>/dev/null)" = 149 ] && return 1
     [ -f "$S/coex-on" ] || return 1
     [ -x "$PROFILE_6" ] || return 1
     airdrop_connection_open && return 1
