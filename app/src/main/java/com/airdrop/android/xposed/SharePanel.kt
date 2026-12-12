@@ -122,7 +122,9 @@ object SharePanel {
             val result = chain.proceed(); synchronized(adapters) { adapters.add(chain.thisObject) }; result
         })
         m.hook(list).intercept(XposedInterface.Hooker { chain ->
-            val original = chain.proceed() as? List<*> ?: emptyList<Any>()
+            val result = chain.proceed()
+            if (Island.nativeReceiving()) return@Hooker result
+            val original = result as? List<*> ?: emptyList<Any>()
             ArrayList(original.filterNotNull().filterNot { key(it).startsWith(PREFIX) }).apply { synchronized(peers) { addAll(peers.values) } }
         })
         m.hook(get).intercept(XposedInterface.Hooker { chain -> synchronized(peers) { peers[chain.getArg(0) as? String] } ?: chain.proceed() })
@@ -162,13 +164,34 @@ object SharePanel {
     private fun deviceState(name: String): Any = state.enumConstants.first { (it as Enum<*>).name == name }
     private val renewScan = object : Runnable {
         override fun run() {
-            if (!scanning) return
+            if (!scanning || Island.nativeReceiving()) return
             BleWakeAdvertiser.start("panel", 300_000)
             main.postDelayed(this, 240_000)
         }
     }
+    fun pauseForReceive() {
+        main.post {
+            if (ready && scanning && Island.nativeReceiving()) {
+                main.removeCallbacks(renewScan)
+                client.send(Cmd.discover(false))
+                if (outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
+                refresh()
+            }
+        }
+    }
+
+    fun resumeAfterReceive() {
+        main.post {
+            if (ready && scanning && !Island.nativeReceiving()) {
+                startScan()
+                refresh()
+            }
+        }
+    }
+
     private fun startScan() {
         scanning = true
+        if (Island.nativeReceiving()) return
         main.removeCallbacks(renewScan)
         renewScan.run()
         client.send(Cmd.discover(true))
@@ -188,7 +211,7 @@ object SharePanel {
             main.post { failAll("The AirDrop service restarted") }
             return
         }
-        main.post { if (scanning) client.send(Cmd.discover(true)) }
+        main.post { if (scanning && !Island.nativeReceiving()) client.send(Cmd.discover(true)) }
     }
 
     private fun failAll(why: String) {

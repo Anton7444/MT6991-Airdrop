@@ -282,7 +282,11 @@ object Hub {
     @Volatile private var startAttempts = 0
     @Volatile private var lastSupervised = android.os.SystemClock.elapsedRealtime()
 
+    private val nativeReceive = NativeReceive()
+    private fun nativeReceiving() = nativeReceive.active(android.os.SystemClock.elapsedRealtime())
+
     private fun healthPass() {
+        if (nativeReceiving()) return
         val root = _rootOk.value.takeIf { it == true } ?: RadioInstaller.hasRoot().also { _rootOk.value = it }
         if (!root) { _health.value = Health.NoRoot; return }
         runCatching { AppleIdentity.syncProxy(_airdrop.value) }.onFailure { Log.w(TAG, "identity filter unavailable") }
@@ -358,6 +362,7 @@ object Hub {
 
     /** Restarts the AirDrop session when it has gone stale, or as idle insurance; see [SessionGuard]. */
     private fun guardSession() {
+        if (nativeReceiving()) return
         if (!_airdrop.value || !_connected.value || !_status.value.on) return
         val now = android.os.SystemClock.elapsedRealtime()
         val wall = System.currentTimeMillis()
@@ -377,7 +382,7 @@ object Hub {
             sinceSeenMs = snap.lastSeenAt?.let { wall - it },
             sinceDataMs = sinceData,
         )
-        if (action == SessionGuard.Action.None) return
+        if (action == SessionGuard.Action.None || nativeReceiving()) return
         lastSessionRefresh = now
         lastToggleAt = now // the brief 0 is ours; the switch must not follow it
         Log.i(TAG, if (action == SessionGuard.Action.RefreshStale)
@@ -812,6 +817,13 @@ object Hub {
         moduleSeenAt = android.os.SystemClock.elapsedRealtime()
         runCatching {
             val o = JSONObject(json)
+            if (o.optString("ev") == "native_receive") {
+                val at = o.optLong("at", -1)
+                if (at in 0L..android.os.SystemClock.elapsedRealtime()) {
+                    nativeReceive.signal(at, o.optBoolean("finished"))
+                }
+                return
+            }
             if (o.optString("ev") == "pong") return
             if (o.optString("ev") == "search") {
                 panelSearching = o.optBoolean("on")
@@ -873,6 +885,10 @@ object Hub {
      * back to "contacts only" by itself, which silently takes AirDrop off the air while the switch stays on.
      */
     private fun keepMode(st: Event.Status) {
+        if (nativeReceiving()) {
+            modeOddSince = 0L
+            return
+        }
         val now = android.os.SystemClock.elapsedRealtime()
         while (modeFixes.isNotEmpty() && now - modeFixes.first() > ShareMode.FIX_WINDOW_MS) modeFixes.removeFirst()
         val odd = if (modeOddSince == 0L) null else now - modeOddSince
@@ -896,7 +912,7 @@ object Hub {
                 modeOddSince = 0L
                 modeFixes.addLast(now)
                 Log.i(TAG, "share mode fell back to ${st.share} while AirDrop is on; restoring 'everyone'")
-                Thread({ RadioInstaller.setAirDropMode(true) }, "airdrop-mode").start()
+                Thread({ if (!nativeReceiving()) RadioInstaller.setAirDropMode(true) }, "airdrop-mode").start()
             }
             ShareMode.Action.GiveUp -> {
                 modeOddSince = 0L

@@ -1,6 +1,8 @@
 package com.airdrop.android.xposed
 
 import android.app.Application
+import android.os.SystemClock
+import com.airdrop.android.daemon.NativeReceive
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -165,6 +167,8 @@ object Island {
         }
         client = DaemonClient(onConnected = ::onDaemonConnection, onEvent = ::onEvent, onRaw = ::relay)
         client.start()
+        if (bridge != null) runCatching { observeNativeReceive(loader, bridge) }
+            .onFailure { module.log(android.util.Log.WARN, Module.TAG, "Native receive observer unavailable", it) }
         cleanStaleSendDirs()
         try { SharePanel.install(m, app, loader, client, bridge) } catch (t: Throwable) { m.log(android.util.Log.ERROR, Module.TAG, "share panel setup failed", t) }
         runCatching { bridge?.close() }
@@ -174,6 +178,64 @@ object Island {
     }
 
     @Volatile private var wantDiscover = false
+    private val native = NativeReceive()
+    internal fun nativeReceiving() = native.active(SystemClock.elapsedRealtime())
+
+    // Match OShare's own lifecycle messages, never the phone's payload or identity.
+    // Multiple versions obfuscate these method names differently.
+    private fun observeNativeReceive(loader: ClassLoader, bridge: DexKitBridge) {
+        val hooks = linkedMapOf<Method, Boolean>()
+        for ((marker, finished) in listOf(
+            "onMsgReceive onP2pConnected" to false,
+            "Receive task is negotiation!" to false,
+            "Receive task has been finished!" to true,
+        )) {
+            val hits = bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create().usingStrings(marker)))
+            for (hit in hits) {
+                val method = runCatching { hit.getMethodInstance(loader) }.getOrNull() ?: continue
+                // A shared handler containing both strings must not end the handoff early.
+                hooks[method] = finished && hooks[method] != false
+            }
+        }
+        var installed = 0
+        for ((method, finished) in hooks) runCatching {
+            module.hook(method).intercept(XposedInterface.Hooker { chain ->
+                runCatching { nativeSignal(finished) }
+                chain.proceed()
+            })
+            if (!finished) installed++
+        }
+        module.log(android.util.Log.INFO, Module.TAG, "OnePlus receive observers: $installed", null)
+    }
+
+    private val nativeHandler by lazy { android.os.Handler(worker.looper) }
+    private val resumeDiscovery = object : Runnable {
+        override fun run() {
+            if (nativeReceiving()) {
+                nativeHandler.postDelayed(this, 500)
+                return
+            }
+            SharePanel.resumeAfterReceive()
+            if (wantDiscover) client.send(Cmd.discover(true))
+        }
+    }
+
+    private fun nativeSignal(finished: Boolean) {
+        val at = SystemClock.elapsedRealtime()
+        val wasActive = native.active(at)
+        if (finished && !wasActive) return
+        native.signal(at, finished)
+        nativeHandler.post {
+            if (!wasActive && !finished) {
+                if (wantDiscover) client.send(Cmd.discover(false))
+                SharePanel.pauseForReceive()
+                module.log(android.util.Log.INFO, Module.TAG, "Yielding to native OnePlus receive", null)
+            }
+            relay(org.json.JSONObject().put("ev", "native_receive").put("at", at).put("finished", finished).toString())
+            nativeHandler.removeCallbacks(resumeDiscovery)
+            nativeHandler.postDelayed(resumeDiscovery, native.remaining(SystemClock.elapsedRealtime()))
+        }
+    }
 
     private fun onDaemonConnection(up: Boolean) {
         SharePanel.onConnection(up)
@@ -183,7 +245,7 @@ object Island {
             sawDownSince = System.currentTimeMillis()
             return
         }
-        if (wantDiscover) {
+        if (wantDiscover && !nativeReceiving()) {
             module.log(android.util.Log.INFO, Module.TAG, "daemon is back; asking for discovery again", null)
             client.send(Cmd.discover(true))
         }
@@ -231,7 +293,7 @@ object Island {
         )
         for (m in specs) {
             module.hook(m).intercept(XposedInterface.Hooker { chain ->
-                if (chain.getArg(1) != SHARE_STATE_KEY) return@Hooker chain.proceed()
+                if (nativeReceiving() || chain.getArg(1) != SHARE_STATE_KEY) return@Hooker chain.proceed()
                 val v = chain.getArg(2)
                 val shown = v?.toString()
                 noteWriter(shown)
@@ -294,6 +356,7 @@ object Island {
     }
 
     private fun checkSession() {
+        if (nativeReceiving()) return
         lastShareSeen = shareState
         when (lastShareSeen) {
             2 -> if (inFlight()) {
@@ -313,6 +376,7 @@ object Island {
         android.os.Handler(worker.looper).postDelayed({
             var tries = 0
             while (tries < 4) {
+                if (nativeReceiving()) return@postDelayed
                 putShareState(1)
                 if (shareState == 1) return@postDelayed
                 tries++
@@ -383,7 +447,7 @@ object Island {
                         val on = i.getBooleanExtra("on", false)
                         module.log(android.util.Log.INFO, Module.TAG, "app asked to discover=$on", null)
                         wantDiscover = on
-                        client.send(Cmd.discover(on), ttlMs = 15_000L)
+                        if (!on || !nativeReceiving()) client.send(Cmd.discover(on), ttlMs = 15_000L)
                     }
                     "cancel" -> i.getStringExtra("mac")?.let { client.send(Cmd.cancel(it)) }
                     "policy" -> setYield(i.getBooleanExtra("yield", true))
@@ -545,6 +609,7 @@ object Island {
     }
 
     private val RELAYED = setOf(
+        "native_receive",
         "peers", "transfer", "incoming", "receiving", "received", "urls", "withdrawn", "failed", "show", "wake", "pong", "search",
     )
 
@@ -649,6 +714,7 @@ object Island {
             "call", String::class.java, String::class.java, android.os.Bundle::class.java,
         )
         module.hook(call).intercept(XposedInterface.Hooker { chain ->
+            if (nativeReceiving()) return@Hooker chain.proceed()
             val method = runCatching { chain.getArg(0) as? String }.getOrNull()
             val arg = runCatching { chain.getArg(1) as? String }.getOrNull()
             val extras = runCatching { chain.getArg(2) as? android.os.Bundle }.getOrNull()
@@ -727,7 +793,7 @@ object Island {
         module.hook(m).intercept(XposedInterface.Hooker { chain ->
             val asked = chain.getArg(1) as Int
             val corrected = chain.proceed() as Int
-            if (coexActive && asked == 1 && corrected != 1) {
+            if (!nativeReceiving() && coexActive && asked == 1 && corrected != 1) {
                 runCatching {
                     val ctx = chain.getArg(0) as android.content.Context
                     android.provider.Settings.System.putInt(ctx.contentResolver, "oshare_state", 1)
@@ -833,7 +899,7 @@ object Island {
             val method: Method = md.getMethodInstance(loader) ?: continue
             module.hook(method).intercept(XposedInterface.Hooker { chain ->
                 val id = current
-                if (id >= 0 && live.containsKey(id)) {
+                if (!nativeReceiving() && id >= 0 && live.containsKey(id)) {
                     client.send(Cmd.answer(id, accept))
                     if (!accept) { live.remove(id); current = -1 }
                     try { chain.proceed() } catch (t: Throwable) { null }
