@@ -460,6 +460,7 @@ object Island {
         stager.execute {
             val box = File(app.cacheDir, "owly-send/${java.util.UUID.randomUUID()}").apply { mkdirs() }
             val paths = ArrayList<String>()
+            val copy = com.airdrop.android.daemon.SendPreparation()
             try {
                 val used = HashSet<String>()
                 for (uri in uris) {
@@ -482,7 +483,7 @@ object Island {
                     }
                     val f = File(box, uniqueName(used, nameOf(uri)))
                     val input = app.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
-                    input.use { s -> f.outputStream().use { o -> s.copyTo(o, 256 * 1024) } }
+                    copy.copy(input, f)
                     paths += f.path
                 }
             } catch (t: Throwable) {
@@ -494,7 +495,7 @@ object Island {
             val urls = ArrayList<String>()
             if (text.isNotEmpty()) {
                 if (com.airdrop.android.daemon.isWebUrl(text)) urls += text
-                else paths += File(box, "text.txt").apply { writeText(text) }.path
+                else paths += uniqueFile(box, "text.txt").apply { writeText(text) }.path
             }
             if (paths.isEmpty() && urls.isEmpty()) {
                 box.deleteRecursively()

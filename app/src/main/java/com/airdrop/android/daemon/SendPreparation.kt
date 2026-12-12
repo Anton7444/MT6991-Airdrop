@@ -19,6 +19,56 @@ internal class SendPreparation {
         source = input
     }
 
+    // Allocate once per batch, only for streams that need a buffered copy.
+    private val buffer by lazy { ByteArray(256 * 1024) }
+
+    fun copy(input: java.io.InputStream, target: java.io.File, progress: () -> Unit = {}) {
+        attach(input)
+        try {
+            input.use { src ->
+                target.outputStream().use { dst ->
+                    // Only plain, seekable descriptors. Asset slices and cloud pipes must
+                    // keep their stream's bounds and read semantics.
+                    if (src.javaClass == android.os.ParcelFileDescriptor.AutoCloseInputStream::class.java) {
+                        val file = src as java.io.FileInputStream
+                        val start = runCatching { file.channel.position() }.getOrNull()
+                        if (start != null) {
+                            try {
+                                android.os.FileUtils.copy(file.fd, dst.fd, signal, direct) { progress() }
+                                checkActive()
+                                return
+                            } catch (e: java.io.IOException) {
+                                checkActive()
+                                // A filesystem may reject sendfile after a partial write.
+                                file.channel.position(start)
+                                dst.channel.truncate(0).position(0)
+                            }
+                        }
+                    }
+                    copyBuffered(src, dst, progress)
+                }
+            }
+        } finally {
+            synchronized(this) { if (source === input) source = null }
+        }
+    }
+
+    internal fun copyBuffered(src: java.io.InputStream, dst: java.io.OutputStream, progress: () -> Unit) {
+        val bytes = buffer
+        while (true) {
+            checkActive()
+            val count = src.read(bytes)
+            checkActive()
+            if (count < 0) return
+            dst.write(bytes, 0, count)
+            progress()
+        }
+    }
+
+    private companion object {
+        val direct = java.util.concurrent.Executor { it.run() }
+    }
+
     @Synchronized fun cancel() {
         if (cancelled) return
         cancelled = true

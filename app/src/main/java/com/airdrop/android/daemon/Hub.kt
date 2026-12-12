@@ -588,12 +588,12 @@ object Hub {
 
     @Synchronized private fun updateFastSendMarker() {
         if (!RadioInstaller.isMt6991()) return
-        val marker = fastSendMarker()
         val sending = _outgoing.value.values.any { it.state == SendState.Sending }
         if (!sending) {
-            marker.delete()
+            fastSendMarker().delete()
             lastFastMarkerUpdate = 0L
-        } else if (android.os.SystemClock.elapsedRealtime() - lastFastMarkerUpdate >= 5_000L || !marker.exists()) {
+        } else if (lastFastMarkerUpdate == 0L || android.os.SystemClock.elapsedRealtime() - lastFastMarkerUpdate >= 5_000L) {
+            val marker = fastSendMarker()
             runCatching { marker.writeText("sending\n") }
                 .onFailure { Log.w(TAG, "could not update send-rate marker", it) }
             lastFastMarkerUpdate = android.os.SystemClock.elapsedRealtime()
@@ -693,18 +693,9 @@ object Hub {
                     val dir = File(box, index.toString()).apply { mkdirs() }
                     val file = File(dir, name)
                     val input = ctx.contentResolver.openInputStream(uri) ?: error("Cannot open shared file")
-                    watch.preparation.attach(input)
-                    input.use { source -> file.outputStream().use { output ->
-                        val buffer = ByteArray(COPY_BUFFER)
-                        while (true) {
-                            watch.preparation.checkActive()
-                            val count = source.read(buffer)
-                            if (count < 0) break
-                            watch.preparation.checkActive()
-                            output.write(buffer, 0, count)
-                            watch.lastEventAt = android.os.SystemClock.elapsedRealtime()
-                        }
-                    } }
+                    watch.preparation.copy(input, file) {
+                        watch.lastEventAt = android.os.SystemClock.elapsedRealtime()
+                    }
                     FileProvider.getUriForFile(ctx, "${ctx.packageName}.sharefiles", file)
                 }
                 val i = Intent().putExtra("cmd", "send").putExtra("mac", mac).putExtra("text", t)
@@ -743,7 +734,6 @@ object Hub {
         }, "airdrop-prepare-send").start()
     }
 
-    private const val COPY_BUFFER = 256 * 1024
 
     @Synchronized fun forget(mac: String) {
         sendWatches.remove(mac)?.preparation?.cancel()
@@ -804,7 +794,7 @@ object Hub {
     private val ended = object : java.util.LinkedHashMap<Long, Boolean>() {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Boolean>?) = size > 64
     }
-    private fun end(id: Long) { synchronized(ended) { ended[id] = true }; meters.remove("in:$id") }
+    @Synchronized private fun end(id: Long) { synchronized(ended) { ended[id] = true }; meters.remove("in:$id") }
     private fun hasEnded(id: Long) = synchronized(ended) { ended.containsKey(id) }
 
     @Volatile private var lastToggleAt = 0L
@@ -865,8 +855,8 @@ object Hub {
             is Event.Transfer -> synchronized(this) {
                 if (cancelledAt.containsKey(e.out.mac) && !sendWatches.containsKey(e.out.mac)) return
                 if (sendWatches[e.out.mac]?.preparation?.dispatchedAt == null && sendWatches.containsKey(e.out.mac)) return
-                sendWatches[e.out.mac]?.let { w -> w.lastEventAt = android.os.SystemClock.elapsedRealtime(); w.acked = true }
                 val before = _outgoing.value[e.out.mac]
+                if (before?.state == SendState.Sending && e.out.state == SendState.Asking) return
                 if (before != null && !before.active && e.out.state == SendState.Asking) return
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (e.out.active && now - (cancelledAt[e.out.mac] ?: 0L) < 4_000L) return
@@ -876,13 +866,15 @@ object Hub {
                     // counts; taking both makes the bar jump back and forth.
                     if (relayed) relayedProgressAt[out.mac] = now
                     else if (now - (relayedProgressAt[out.mac] ?: 0L) < 3_000L) return
-                    if (before?.state == SendState.Sending && before.total == out.total && out.sent < before.sent) {
-                        out = out.copy(sent = before.sent)
-                    }
+                    if (before?.state == SendState.Sending && before.total == out.total && out.sent <= before.sent) return
                     out = out.copy(speed = meter("out:${out.mac}").update(now, out.sent))
                 } else {
                     meters.remove("out:${out.mac}")
                     relayedProgressAt.remove(out.mac)
+                }
+                sendWatches[out.mac]?.let { w ->
+                    if (!w.acked || before?.state != out.state || out.sent > before.sent) w.lastEventAt = now
+                    w.acked = true
                 }
                 _outgoing.update { it + (out.mac to out) }
                 updateFastSendMarker()
@@ -903,15 +895,17 @@ object Hub {
                 _incoming.update { listOf(e.incoming) + it.filterNot { i -> i.id == e.incoming.id } }
                 Notifier.ask(e.incoming)
             }
-            is Event.Receiving -> {
+            is Event.Receiving -> synchronized(this) {
                 if (hasEnded(e.id)) return
+                val previous = _incoming.value.firstOrNull { it.id == e.id }
+                if (previous?.state == ReceiveState.Receiving &&
+                    !Watchdog.acceptProgress(previous.received, previous.total, e.received, e.total)) return
                 val now = android.os.SystemClock.elapsedRealtime()
                 val speed = meter("in:${e.id}").update(now, e.received)
                 // Accepted on the system card, or before this process existed: there is no entry yet.
-                recvWatches.getOrPut(e.id) { RecvWatch(now) }.lastActivityAt = now
+                val watch = recvWatches.getOrPut(e.id) { RecvWatch(now) }
+                if (previous == null || e.received > previous.received) watch.lastActivityAt = now
                 askedAt.remove(e.id)
-                // The second copy of a progress line changes nothing; skip the redraw and the notification.
-                if (_incoming.value.any { it.id == e.id && it.state == ReceiveState.Receiving && it.received == e.received }) return
                 _incoming.update { l ->
                     if (l.none { it.id == e.id }) {
                         listOf(Incoming(e.id, ctx.getString(R.string.apple_device), total = e.total, state = ReceiveState.Receiving, received = e.received, speed = speed)) + l

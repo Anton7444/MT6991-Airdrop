@@ -13,6 +13,7 @@ import com.airdrop.android.ble.BleWakeAdvertiser
 import com.airdrop.android.daemon.Cmd
 import com.airdrop.android.daemon.DaemonClient
 import com.airdrop.android.daemon.Event
+import com.airdrop.android.daemon.SendPreparation
 import com.airdrop.android.daemon.SendState
 import io.github.libxposed.api.XposedInterface
 import org.luckypray.dexkit.DexKitBridge
@@ -46,8 +47,7 @@ object SharePanel {
         if (id == 0) fallback else if (args.isEmpty()) app.getString(id) else app.getString(id, *args)
     }.getOrDefault(fallback)
     private val outgoing = HashMap<String, File>()
-    private val outgoingAt = HashMap<String, Long>()
-    private const val STALE_SEND_MS = 3 * 60_000L
+    private val preparing = HashMap<String, SendPreparation>() // main thread only
     private val adapters = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     @Volatile private var ready = false
     private var scanning = false
@@ -140,7 +140,7 @@ object SharePanel {
         })
         m.hook(cancel).intercept(XposedInterface.Hooker { chain ->
             val key = key(chain.getArg(0))
-            if (!key.startsWith(PREFIX)) chain.proceed() else { client.send(Cmd.cancel(key.removePrefix(PREFIX))); null }
+            if (!key.startsWith(PREFIX)) chain.proceed() else { main.post { SharePanel.cancel(key) }; null }
         })
         ready = true
         m.log(Log.INFO, Module.TAG, "OnePlus Share 17.2.36 panel bridge installed", null)
@@ -194,13 +194,21 @@ object SharePanel {
     private fun failAll(why: String) {
         for (key in outgoing.keys.toList()) {
             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
-            outgoingAt.remove(key)
+            preparing.remove(key)?.cancel()
             show(key, "TRANSIT_FAILED", why, 0)
             main.postDelayed({ if (!outgoing.containsKey(key)) show(key, "IDLE", null, 0) }, 3000)
         }
         if (!scanning) BleWakeAdvertiser.stop("panel")
     }
-    private fun refresh() = main.post {
+    private var refreshPending = false
+    private fun refresh() {
+        if (refreshPending) return
+        refreshPending = true
+        main.post(::refreshAdapters)
+    }
+
+    private fun refreshAdapters() {
+        refreshPending = false
         runCatching {
             val instance = call(manager, "h")!!; call(instance, "r")
             synchronized(adapters) { adapters.toList() }.forEach { call(it, "notifyDataSetChanged") }
@@ -227,6 +235,7 @@ object SharePanel {
                     }
                     is Event.Transfer -> {
                         val key = PREFIX + event.out.mac
+                        if (preparing.containsKey(key)) return@post
                         val name = when (event.out.state) {
                             SendState.Asking -> "TRANSIT_WAIT"; SendState.Sending -> "TRANSITING"
                             SendState.Delivered -> "TRANSIT_SUCCESS"; SendState.Declined -> "TRANSIT_REJECT"
@@ -245,7 +254,7 @@ object SharePanel {
                         val sig = "${event.out.state}:$pct"
                         if (lastSig[key] != sig) { lastSig[key] = sig; show(key, name, phase, pct) }
                         if (!event.out.active) {
-                            outgoingAt.remove(key)
+                            preparing.remove(key)?.cancel()
                             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
                             if (!scanning && outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
                             main.postDelayed({ if (!outgoing.containsKey(key)) { lastSig.remove(key); show(key, "IDLE", null, 0) } }, 3000)
@@ -262,22 +271,28 @@ object SharePanel {
             .onFailure { module.log(Log.WARN, Module.TAG, "panel state failed", it) }
         synchronized(phases) { if (phase == null) phases.remove(key) else phases[key] = phase }; refresh()
     }
-    private fun send(key: String, intent: Intent) {
+    private fun cancel(key: String) {
+        if (!preparing.containsKey(key)) client.send(Cmd.cancel(key.removePrefix(PREFIX)), ttlMs = 0)
         if (outgoing.containsKey(key)) {
-            client.send(Cmd.cancel(key.removePrefix(PREFIX)), ttlMs = 0)
             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
-            outgoingAt.remove(key)
+            preparing.remove(key)?.cancel()
             Island.cancelSendCard(key.removePrefix(PREFIX))
             if (!scanning && outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
             lastSig.remove(key)
             show(key, "CANCEL", own("main_oshare_state_cancel", "Cancelled"), 0)
             main.postDelayed({ if (!outgoing.containsKey(key)) show(key, "IDLE", null, 0) }, 2000)
-            return
         }
+    }
+
+    private fun send(key: String, intent: Intent) {
+        if (outgoing.containsKey(key)) return cancel(key)
+        val task = SendPreparation()
+        preparing[key] = task
         val box = File(app.cacheDir, "owly-send/${UUID.randomUUID()}")
-        outgoing[key] = box; outgoingAt[key] = System.currentTimeMillis(); BleWakeAdvertiser.start("panel", 300_000); show(key, "TRANSIT_WAIT", "Preparing", 0)
+        outgoing[key] = box; BleWakeAdvertiser.start("panel", 300_000); show(key, "TRANSIT_WAIT", "Preparing", 0)
         files.execute {
             try {
+                task.checkActive()
                 val uris = LinkedHashSet<Uri>()
                 @Suppress("DEPRECATION")
                 if (intent.action == Intent.ACTION_SEND_MULTIPLE) intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
@@ -296,26 +311,40 @@ object SharePanel {
                 else {
                     check(box.mkdirs())
                     uris.forEachIndexed { index, uri ->
-                        val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                        task.checkActive()
+                        val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, task.signal)?.use { if (it.moveToFirst()) it.getString(0) else null }
                             .orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "file-$index" }
                         val file = Island.uniqueFile(box, name)
-                        (app.contentResolver.openInputStream(uri) ?: error("Cannot open $uri")).use { input -> file.outputStream().use { input.copyTo(it, 256 * 1024) } }
+                        task.copy(app.contentResolver.openInputStream(uri) ?: error("Cannot open $uri"), file)
                         paths.add(file.path)
                     }
                     if (uris.isEmpty() && text.isNotBlank()) paths.add(File(box, "text.txt").apply { writeText(text) }.path)
                 }
                 check(paths.isNotEmpty() || urls.isNotEmpty()) { "Nothing shared" }
-                Island.dispatchSend(key.removePrefix(PREFIX), paths, urls, allowYield = false) {
-                    main.post {
-                        outgoing.remove(key); outgoingAt.remove(key)
-                        files.execute { box.deleteRecursively() }
-                        show(key, "TRANSIT_FAILED", "The AirDrop service is not responding", 0)
+                val command = Cmd.send(key.removePrefix(PREFIX), paths, urls)
+                main.post {
+                    if (preparing[key] !== task || outgoing[key] != box) return@post
+                    preparing.remove(key)
+                    // Wi-Fi switching is disabled for panel sends. Enqueue only while
+                    // this request still owns the slot, in the same order as cancellation.
+                    client.send(command, ttlMs = 10_000L) {
+                        main.post { failed(key, box, "The AirDrop service is not responding") }
                     }
                 }
             } catch (t: Throwable) {
+                if (task.cancelled) return@execute
                 module.log(Log.WARN, Module.TAG, "panel send preparation failed", t)
-                main.post { outgoing.remove(key); outgoingAt.remove(key); files.execute { box.deleteRecursively() }; show(key, "TRANSIT_FAILED", "Cannot read shared file", 0) }
+                main.post { failed(key, box, "Cannot read shared file") }
             }
         }
+    }
+
+    private fun failed(key: String, box: File, reason: String) {
+        if (outgoing[key] != box) return
+        preparing.remove(key)?.cancel()
+        outgoing.remove(key)
+        files.execute { box.deleteRecursively() }
+        if (!scanning && outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
+        show(key, "TRANSIT_FAILED", reason, 0)
     }
 }

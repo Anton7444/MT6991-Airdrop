@@ -31,17 +31,17 @@ jobs:
       - name: ShellCheck (errors only)
         run: shellcheck --shell=sh --severity=error app/src/main/radio/*.sh
 
-      - name: Radio package matches the app version and carries its patches
+      - name: Radio package matches its source version and carries its patches
         run: |
           python3 -I - <<'PY'
           import re, zipfile
-          gradle = open("app/build.gradle.kts").read()
-          want = re.search(r'versionName = "([^"]+)"', gradle).group(1)
+          package = open("app/src/main/radio/package-mt6991.py").read()
+          want = re.search(r'"version=([^"]+)"', package).group(1)
           z = zipfile.ZipFile("app/src/main/assets/radio-mt6991.zip")
           assert z.testzip() is None, "damaged zip member"
           prop = z.read("module.prop").decode()
           got = re.search(r"^version=(.+)$", prop, re.M).group(1)
-          assert got == want, f"module.prop version {got} != app versionName {want}"
+          assert got == want, f"module.prop version {got} != radio source version {want}"
           for name in ("owly", "profiles/6/owly"):
               site = z.read(name)[0x4B8644:0x4B8648].hex()
               assert site == "14008052", f"{name}: stored-archive patch missing ({site})"

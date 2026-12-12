@@ -12,6 +12,18 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Keep the latest discovery intent and never replay a cancelled offline send. */
+internal fun supersedesQueued(next: JSONObject, queued: JSONObject): Boolean {
+    val kind = next.optString("cmd")
+    val old = queued.optString("cmd")
+    return when (kind) {
+        "cancel" -> old == "send" && next.optString("mac").isNotEmpty() &&
+            next.optString("mac") == queued.optString("mac")
+        "discover", "reconcile", "inbox" -> kind == old
+        else -> false
+    }
+}
+
 class DaemonClient(
     private val onConnected: (Boolean) -> Unit,
     private val onEvent: (Event) -> Unit,
@@ -58,6 +70,11 @@ class DaemonClient(
     fun send(cmd: JSONObject, ttlMs: Long = DEFAULT_TTL_MS, onDrop: (() -> Unit)? = null) {
         var rejected: (() -> Unit)? = null
         val target = synchronized(pending) {
+            if (pending.isNotEmpty() && (ttlMs > 0 || cmd.optString("cmd") == "cancel")) {
+                // Cancellation owns the UI result. Do not emit a stale failure for the removed send.
+                pending.removeAll { (it.onDrop == null || cmd.optString("cmd") == "cancel") &&
+                    supersedesQueued(cmd, it.cmd) }
+            }
             socket.also { active ->
                 if (active == null) {
                     if (ttlMs <= 0) rejected = onDrop
@@ -116,6 +133,7 @@ class DaemonClient(
     private fun expire() {
         val now = android.os.SystemClock.elapsedRealtime()
         val dead = synchronized(pending) {
+            if (pending.isEmpty()) return
             val d = pending.filter { it.deadline < now }
             pending.removeAll(d.toSet()); d
         }
@@ -179,8 +197,8 @@ class DaemonClient(
             } catch (t: Throwable) {
                 Log.i(TAG, "no daemon: $t")
             }
-            runCatching { s?.close() }
             synchronized(pending) { if (socket === s) socket = null }
+            runCatching { s?.close() }
             if (running.get()) {
                 if (up) onConnected(false)
                 expire()
