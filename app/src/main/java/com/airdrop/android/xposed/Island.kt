@@ -104,8 +104,29 @@ object Island {
         mac: String, paths: List<String>, urls: List<String>, allowYield: Boolean = true, totalBytes: Long = -1L,
         onUnreachable: () -> Unit,
     ) {
+        val asked = System.currentTimeMillis()
         if (allowYield) stepAsideIfWorth(totalBytes)
+        // Cancelled while Wi-Fi was stepping aside: the daemon never had the send, so its cancel did nothing.
+        if ((cancelledAt[mac] ?: 0L) >= asked) {
+            module.log(android.util.Log.INFO, Module.TAG, "send cancelled while switching; not sending", null)
+            abandonStepAside()
+            return
+        }
         client.send(Cmd.send(mac, paths, urls), ttlMs = 10_000L, onUnreachable)
+    }
+
+    /** When the app last cancelled a send to each peer, so a send held up by the switch is not sent after it. */
+    private val cancelledAt = ConcurrentHashMap<String, Long>()
+
+    /**
+     * A switch made for a send that will not happen (cancelled, or failed): put coexistence back now instead
+     * of after the 90 s fallback, unless another transfer is using the 5 GHz channel.
+     */
+    fun abandonStepAside() {
+        if (!yielded || sendTracks.isNotEmpty() || live.isNotEmpty()) return
+        yielded = false
+        module.log(android.util.Log.INFO, Module.TAG, "no send after the switch; Wi-Fi coexistence back on", null)
+        client.send(Cmd.setCoex(true), ttlMs = 10_000L)
     }
 
     /**
@@ -122,9 +143,9 @@ object Island {
             module.log(android.util.Log.INFO, Module.TAG, "send of $mb stays on 2.4 GHz: too small to be worth the switch", null)
             return
         }
-        val rate = wifiRxRate()
+        val rate = wifiTrafficRate()
         if (rate >= BUSY_WIFI_BYTES_PER_S) {
-            module.log(android.util.Log.INFO, Module.TAG, "send of $mb stays on 2.4 GHz: Wi-Fi is busy (${rate / 1000} KB/s down)", null)
+            module.log(android.util.Log.INFO, Module.TAG, "send of $mb stays on 2.4 GHz: Wi-Fi is in use (${rate / 1000} KB/s)", null)
             return
         }
         try {
@@ -136,11 +157,23 @@ object Island {
             client.send(Cmd.setCoex(false), ttlMs = 10_000L)
             val t0 = System.currentTimeMillis()
             sawDownSince = 0L
+            var switched = false
             while (System.currentTimeMillis() - t0 < 45_000L) {
                 val waited = System.currentTimeMillis() - t0
-                if (statusAt > t0 && sessionOn == true && !coexWantedNow && (sawDownSince >= t0 || waited > 15_000L)) break
+                if (statusAt > t0 && sessionOn == true && !coexWantedNow && (sawDownSince >= t0 || waited > 15_000L)) {
+                    switched = true
+                    break
+                }
                 client.send(Cmd.status(), ttlMs = 0)
                 try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+            }
+            if (!switched) {
+                // The send still goes out, on whatever channel the session comes back on; Wi-Fi must not stay
+                // paused for a switch that did not happen.
+                module.log(android.util.Log.WARN, Module.TAG, "the switch to 5 GHz did not finish in ${System.currentTimeMillis() - t0} ms; sending without it", null)
+                yielded = false
+                client.send(Cmd.setCoex(true), ttlMs = 10_000L)
+                return
             }
             // Peers announce themselves again on the new channel; give them a moment before /Discover.
             try { Thread.sleep(2_500) } catch (_: InterruptedException) { }
@@ -148,16 +181,23 @@ object Island {
         } finally { flipping = false }
     }
 
-    /** Bytes per second received over anything but mobile data, sampled over 0.7 s. */
-    private fun wifiRxRate(): Long = runCatching {
-        fun rx() = android.net.TrafficStats.getTotalRxBytes() - android.net.TrafficStats.getMobileRxBytes().coerceAtLeast(0)
-        val a = rx()
-        Thread.sleep(700)
-        ((rx() - a).coerceAtLeast(0) * 1000) / 700
+    /**
+     * Bytes per second moved over anything but mobile data, both directions, sampled over a second. Uploads,
+     * calls and games count as much as downloads: the pause would cut them all.
+     */
+    private fun wifiTrafficRate(): Long = runCatching {
+        fun total(): Long {
+            val rx = android.net.TrafficStats.getTotalRxBytes() - android.net.TrafficStats.getMobileRxBytes().coerceAtLeast(0)
+            val tx = android.net.TrafficStats.getTotalTxBytes() - android.net.TrafficStats.getMobileTxBytes().coerceAtLeast(0)
+            return rx + tx
+        }
+        val a = total()
+        Thread.sleep(1_000)
+        (total() - a).coerceAtLeast(0)
     }.getOrDefault(0L)
 
     private const val FAST_SEND_MIN_BYTES = 100_000_000L
-    private const val BUSY_WIFI_BYTES_PER_S = 1_000_000L
+    private const val BUSY_WIFI_BYTES_PER_S = 250_000L
 
     private fun maybeRestoreCoex() {
         if (!yielded) return
@@ -485,7 +525,10 @@ object Island {
                         wantDiscover = on
                         if (!on || !nativeReceiving()) client.send(Cmd.discover(on), ttlMs = 15_000L)
                     }
-                    "cancel" -> i.getStringExtra("mac")?.let { client.send(Cmd.cancel(it)) }
+                    "cancel" -> i.getStringExtra("mac")?.let {
+                        cancelledAt[it] = System.currentTimeMillis()
+                        client.send(Cmd.cancel(it))
+                    }
                     "policy" -> setYield(i.getBooleanExtra("yield", true))
                     "send" -> handleSend(i)
                     "answer" -> {
@@ -523,7 +566,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix17-smartsend"
+    private const val BUILD = "fix18-stable"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -701,14 +744,14 @@ object Island {
                 lastRelayAt[key] = now
                 if (!progress || now - lastRelayLog > 2_000L) {
                     lastRelayLog = now
-                    module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: $line", null)
+                    module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: ${com.airdrop.android.daemon.Redact.json(line)}", null)
                 }
             } else if (ev in RELAYED) {
-                module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: $line", null)
+                module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: ${com.airdrop.android.daemon.Redact.json(line)}", null)
             } else if (line != lastQuietLine) {
                 // Status answers repeat every few seconds; one unchanged line in the log is enough.
                 lastQuietLine = line
-                module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: $line", null)
+                module.log(android.util.Log.INFO, Module.TAG, "daemon -> module: ${com.airdrop.android.daemon.Redact.json(line)}", null)
             }
             if (ev !in RELAYED) return
             var line = line
@@ -729,7 +772,7 @@ object Island {
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             app.sendBroadcast(i)
         } catch (t: Throwable) {
-            module.log(android.util.Log.WARN, Module.TAG, "could not relay $line", t)
+            module.log(android.util.Log.WARN, Module.TAG, "could not relay ${com.airdrop.android.daemon.Redact.json(line)}", t)
         }
     }
 
@@ -926,7 +969,7 @@ object Island {
      */
     private fun relayShow(name: String?, folder: Boolean) {
         val path = if (folder || name.isNullOrBlank()) "" else "Download/Owly/$name"
-        module.log(android.util.Log.INFO, Module.TAG, if (path.isEmpty()) "asking the app to show the folder" else "asking the app to show $name", null)
+        module.log(android.util.Log.INFO, Module.TAG, if (path.isEmpty()) "asking the app to show the folder" else "asking the app to show ${com.airdrop.android.daemon.Redact.file(name.orEmpty())}", null)
         if (runCatching { relay(org.json.JSONObject().put("ev", "show").put("path", path).toString()) }.isSuccess) return
         val dir = android.provider.DocumentsContract.buildDocumentUri(STORAGE, RECEIVED_DIR)
         if (!showFolder(dir)) {
@@ -990,7 +1033,7 @@ object Island {
                     lastPercent = -1
                     val c = card
                     if (c != null) askCard(c, inc) else show(askIntent(inc))
-                    module.log(android.util.Log.INFO, Module.TAG, "incoming from ${inc.from}; live card raised", null)
+                    module.log(android.util.Log.INFO, Module.TAG, "incoming from ${com.airdrop.android.daemon.Redact.name(inc.from)}; live card raised", null)
                 }
                 is Event.Receiving -> {
                     if (e.received > 0) keepSession(TRANSFER_HOLD_MS)

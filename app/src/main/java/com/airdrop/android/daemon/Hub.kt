@@ -309,6 +309,7 @@ object Hub {
     private const val CHANNEL_KEY = "airdrop_channel"
     private const val NAME_KEY = "airdrop_name"
     private const val FAST_SEND_KEY = "fast_send"
+    private const val SEEN_NAMES_KEY = "seen_names"
     private const val FAST_SEND_GRACE_MS = 90_000L
     private const val NAME_SETTLE_MS = 6_000L
     private const val WIFI_OFF_BY_US = "wifi_off_by_us"
@@ -687,6 +688,7 @@ object Hub {
 
     private fun setDaemonPeers(list: List<Peer>) {
         daemonPeers = list
+        if (list.isNotEmpty()) rememberNames(list.map { it.name })
         publishPeers()
     }
 
@@ -876,14 +878,39 @@ object Hub {
         once(movedCheckBusy, "airdrop-moved-check") {
             val moved = SaveDirs.moved(ctx)
             if (moved.isEmpty()) return@once
-            val sizes = RadioInstaller.fileSizes(moved.map { "/data/media/0/${it.dir}/${it.name}" })
-            val gone = moved.filterIndexed { i, _ -> sizes.getOrNull(i) == -1L }
-            if (gone.isNotEmpty() && gone.size < moved.size + 1) {
+            // Null when root did not answer (revoked, slow, timed out): then nothing is known to be gone.
+            val exists = RadioInstaller.filesExist(moved.map { "/data/media/0/${it.dir}/${it.name}" }) ?: return@once
+            val gone = moved.filterIndexed { i, _ -> exists.getOrNull(i) == false }
+            if (gone.isNotEmpty()) {
                 SaveDirs.forget(ctx, gone)
                 publishInbox()
             }
         }
     }
+
+    private val receivedIds = object : LinkedHashMap<Long, Boolean>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Boolean>?) = size > 64
+    }
+
+    private fun firstReceived(id: Long): Boolean = synchronized(receivedIds) { receivedIds.put(id, true) == null }
+
+    /**
+     * Device names seen before, kept (up to 100) so a diagnostic report also hides the names of devices that
+     * are no longer around but still appear in older log lines.
+     */
+    @Synchronized private fun rememberNames(names: Collection<String>) {
+        val fresh = names.map { it.trim() }.filter { it.length >= 2 }
+        if (fresh.isEmpty()) return
+        val known = seenNames()
+        if (known.containsAll(fresh)) return
+        val all = (fresh + known).distinct().take(100)
+        prefs.edit().putString(SEEN_NAMES_KEY, org.json.JSONArray(all).toString()).apply()
+    }
+
+    fun seenNames(): List<String> = runCatching {
+        val a = org.json.JSONArray(prefs.getString(SEEN_NAMES_KEY, "[]"))
+        List(a.length()) { a.getString(it) }
+    }.getOrDefault(emptyList())
 
     @Volatile private var daemonInbox: List<InboxFile> = emptyList()
     private val movedCheckBusy = java.util.concurrent.atomic.AtomicBoolean()
@@ -1349,6 +1376,7 @@ object Hub {
                 }
             }
             is Event.IncomingAsk -> {
+                rememberNames(listOf(e.incoming.from))
                 if (hasEnded(e.incoming.id)) return
                 // The second copy of a request must not put an accepted transfer back to "asking".
                 if (_incoming.value.any { it.id == e.incoming.id && it.state != ReceiveState.Asking }) return
@@ -1393,6 +1421,8 @@ object Hub {
                         else Received.openFolder(ctx, background = true, dir = SaveDirs.locate(ctx, paths.firstOrNull().orEmpty()).substringBeforeLast('/'))
                     }
                 }
+                // The daemon's own event and the module's relayed copy both arrive here; move and open once.
+                if (!firstReceived(e.id)) return
                 if (SaveDirs.moving(ctx)) Thread({ done(moveReceived(e.paths)) }, "airdrop-move").start() else done(e.paths)
             }
             is Event.ShowFile -> {

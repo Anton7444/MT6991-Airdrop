@@ -62,3 +62,17 @@ class DiagnosticsTest {
         assertTrue(l, l.contains("1.00 MB/s"))
     }
 }
+
+class RedactJsonTest {
+    @org.junit.Test fun hidesNamesAndPathsInJson() {
+        val line = """{"ev":"received","id":7,"from":"Anna's iPhone","paths":["/data/media/0/Download/Owly/Holiday.jpg","/x/Tax 2025.pdf"],"name":"Secret.mov"}"""
+        val out = Redact.json(line)
+        org.junit.Assert.assertFalse(out, out.contains("Anna"))
+        org.junit.Assert.assertFalse(out, out.contains("Holiday"))
+        org.junit.Assert.assertFalse(out, out.contains("Tax 2025"))
+        org.junit.Assert.assertFalse(out, out.contains("Secret"))
+        org.junit.Assert.assertTrue(out, out.contains("\"ev\":\"received\""))
+        org.junit.Assert.assertTrue(out, out.contains(".jpg"))
+        org.junit.Assert.assertTrue(out, out.contains("iPhone#"))
+    }
+}

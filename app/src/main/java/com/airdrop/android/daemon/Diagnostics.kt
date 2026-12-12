@@ -19,6 +19,11 @@ object Diagnostics {
         Hub.peers.value.forEach { names += it.name }
         AppleIdentity.targets.value.forEach { names += it.name }
         Hub.incoming.value.forEach { names += it.from }
+        names += Hub.seenNames()
+        // File names in older log lines: what is in the received list, moved files and recent sends.
+        Hub.inbox.value.forEach { names += it.name }
+        SaveDirs.moved(ctx).forEach { names += it.name }
+        Hub.sent.value.values.forEach { item -> names += item.names }
         runCatching { Settings.Global.getString(ctx.contentResolver, Settings.Global.DEVICE_NAME) }.getOrNull()?.let { names += it }
         runCatching { Settings.Secure.getString(ctx.contentResolver, "bluetooth_name") }.getOrNull()?.let { names += it }
 

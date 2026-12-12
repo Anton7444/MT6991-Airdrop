@@ -9,6 +9,7 @@ import android.provider.DocumentsContract
 import android.widget.Toast
 import com.airdrop.android.daemon.RadioInstaller
 import com.airdrop.android.daemon.SaveDirs
+import com.airdrop.android.daemon.Redact
 
 object Received {
     const val FOLDER = SaveDirs.STAGING
@@ -55,16 +56,16 @@ object Received {
         val name = rel.substringAfterLast('/')
         val dir = rel.substringBeforeLast('/')
         if (!hasViewer(name)) {
-            DiagLog.i(TAG, "open $name: no viewer for it, showing its folder")
+            DiagLog.i(TAG, "open ${Redact.file(name)}: no viewer for it, showing its folder")
             openFolder(ctx, background, dir)
             return
         }
         val mime = mimeOf(name)
         if (mime.startsWith("image/")) {
             val shown = runCatching { registerImage(ctx, rel, mime) }
-                .onFailure { DiagLog.w(TAG, "could not add $name to the media library: $it") }.getOrNull()
+                .onFailure { DiagLog.w(TAG, "could not add ${Redact.file(name)} to the media library: ${it.javaClass.simpleName}") }.getOrNull()
             if (shown != null) {
-                DiagLog.i(TAG, "open $name via the media library: $shown")
+                DiagLog.i(TAG, "open ${Redact.file(name)} via the media library")
                 if (RadioInstaller.viewAsRoot(shown.toString(), mime)) return
                 val vi = Intent(Intent.ACTION_VIEW).setDataAndType(shown, mime)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -73,7 +74,7 @@ object Received {
         }
         val i = viewIntent(rel)
         val seen = runCatching { ctx.packageManager.resolveActivity(i, 0)?.activityInfo?.name }.getOrNull()
-        DiagLog.i(TAG, "open $name: uri=${i.data} type=${i.type} resolves to $seen background=$background")
+        DiagLog.i(TAG, "open ${Redact.file(name)}: type=${i.type} resolves to $seen background=$background")
         if (background) {
             if (RadioInstaller.viewAsRoot(i.data.toString(), i.type.orEmpty())) return
             if (launch(ctx, i)) return
@@ -162,12 +163,12 @@ object Received {
             .setDataAndType(u, mime)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        DiagLog.i(TAG, "open what was sent: $u ($mime)")
+        DiagLog.i(TAG, "open what was sent ($mime)")
         return launch(ctx, i) || RadioInstaller.viewAsRoot(u.toString(), mime)
     }
 
     private fun launch(ctx: Context, i: Intent): Boolean = runCatching { ctx.startActivity(i) }
-        .onFailure { DiagLog.w(TAG, "cannot start ${i.action} ${i.data} (${i.type}): $it") }
+        .onFailure { DiagLog.w(TAG, "cannot start ${i.action} (${i.type}): ${it.javaClass.simpleName}") }
         .isSuccess
 
     private fun hasViewer(name: String): Boolean = mimeOf(name) != "*/*"

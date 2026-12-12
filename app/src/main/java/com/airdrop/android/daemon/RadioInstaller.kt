@@ -335,7 +335,7 @@ object RadioInstaller {
     fun viewAsRoot(uri: String, mime: String): Boolean {
         val quoted = uri.replace("'", "'\\''")
         val out = su("am start -a android.intent.action.VIEW -d '$quoted' -t '$mime'", 20)
-        DiagLog.i(TAG, "opening as root: $uri ($mime) -> ${out.trim().lines().firstOrNull().orEmpty()}")
+        DiagLog.i(TAG, "opening as root ($mime) -> ${if (out.contains("Starting:")) "started" else out.trim().lines().firstOrNull().orEmpty().take(60)}")
         return out.contains("Starting:")
     }
 
@@ -433,13 +433,28 @@ object RadioInstaller {
         return paths.indices.map { out.getOrNull(it)?.toLongOrNull() ?: -1L }
     }
 
+    /**
+     * Whether each of [paths] exists, as root sees it; null when root did not answer for all of them, so a
+     * failed or timed-out shell is never mistaken for files that are gone.
+     */
+    fun filesExist(paths: List<String>): List<Boolean>? {
+        if (paths.isEmpty()) return emptyList()
+        val list = paths.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
+        val out = su("for f in $list; do if [ -e \"\$f\" ]; then echo 'EX 1'; else echo 'EX 0'; fi; done; echo EX_END", 15)
+        val lines = out.lines().map { it.trim() }
+        if ("EX_END" !in lines) return null
+        val flags = lines.filter { it == "EX 1" || it == "EX 0" }
+        if (flags.size != paths.size) return null
+        return flags.map { it == "EX 1" }
+    }
+
     fun catTo(path: String, out: java.io.OutputStream): Boolean = try {
         val p = ProcessBuilder("su", "-c", "cat '${path.replace("'", "'\\''")}'").redirectErrorStream(false).start()
         p.outputStream.close()
         p.inputStream.use { it.copyTo(out) }
         if (!p.waitFor(30, TimeUnit.SECONDS)) { p.destroyForcibly(); false } else p.exitValue() == 0
     } catch (t: Throwable) {
-        DiagLog.w(TAG, "cat $path failed: $t"); false
+        DiagLog.w(TAG, "cat ${Redact.file(path.substringAfterLast('/'))} failed: ${t.javaClass.simpleName}"); false
     }
 
     private fun su(cmd: String, timeoutSec: Long): String = try {

@@ -33,6 +33,29 @@ object Redact {
         return "file#" + token(name) + if (ext.isNotEmpty()) ".$ext" else ""
     }
 
+    private val JSON_ONE = Regex("\"(name|from|path|file|title|text)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"")
+    private val JSON_MANY = Regex("\"(paths|names|files|urls)\"\\s*:\\s*\\[([^\\]]*)\\]")
+    private val JSON_STRING = Regex("\"((?:[^\"\\\\]|\\\\.)*)\"")
+
+    /**
+     * A daemon or relay JSON line with its device names, file names, paths, links and text replaced, then
+     * passed through [text] for MACs and addresses. Only the values change; the shape stays readable.
+     */
+    fun json(line: String): String {
+        fun one(key: String, v: String): String = when (key) {
+            "name", "from" -> name(v)
+            "url", "urls", "text" -> "<${key}>"
+            else -> file(v.substringAfterLast('/'))
+        }
+        var out = JSON_ONE.replace(line) { m -> "\"${m.groupValues[1]}\":\"${one(m.groupValues[1], m.groupValues[2])}\"" }
+        out = JSON_MANY.replace(out) { m ->
+            val key = m.groupValues[1]
+            val items = JSON_STRING.findAll(m.groupValues[2]).joinToString(",") { "\"" + one(key, it.groupValues[1]) + "\"" }
+            "\"$key\":[$items]"
+        }
+        return text(out)
+    }
+
     /** Replaces MACs, AWDL addresses, emails, phone numbers and every name in [names] in [text]. */
     fun text(text: String, names: Collection<String> = emptyList()): String {
         var out = text

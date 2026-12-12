@@ -396,10 +396,11 @@ object SharePanel {
                 if (key !in identityKeys && paths.isNotEmpty()) {
                     task.checkActive()
                     Island.stepAsideIfWorth(totalBytes)
+                    if (task.cancelled) Island.abandonStepAside()
                     task.checkActive()
                 }
                 main.post {
-                    if (preparing[key] !== task || outgoing[key] != box) return@post
+                    if (preparing[key] !== task || outgoing[key] != box) { Island.abandonStepAside(); return@post }
                     preparing.remove(key)
                     if (key in identityKeys) {
                         // A Contacts Only device: the app sends with the Apple ID and reports back as events.

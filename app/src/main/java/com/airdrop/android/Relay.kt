@@ -24,7 +24,7 @@ class ReceivedReceiver : BroadcastReceiver() {
         if (intent.action != Ipc.ACTION_RECEIVED) return
         if (!fromShareApp(context, intent)) return
         val name = intent.getStringExtra(Ipc.EXTRA_NAME)?.takeIf { it.isNotBlank() } ?: return
-        DiagLog.i(TAG, "a received file was announced by the module: $name")
+        DiagLog.i(TAG, "a received file was announced by the module: ${com.airdrop.android.daemon.Redact.file(name)}")
         Hub.init(context)
         Hub.refreshInbox()
     }

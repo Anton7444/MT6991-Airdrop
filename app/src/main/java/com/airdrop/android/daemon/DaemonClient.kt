@@ -185,14 +185,14 @@ class DaemonClient(
                     val now = android.os.SystemClock.elapsedRealtime()
                     // Status answers repeat every few seconds; log a line only when it says something new.
                     if (progress) {
-                        if (now - lastProgressLog > 1_000L) { Log.d(TAG, "<- $line"); lastProgressLog = now }
+                        if (now - lastProgressLog > 1_000L) { Log.d(TAG, "<- " + Redact.json(line)); lastProgressLog = now }
                     } else if (line != lastLogged) {
                         lastLogged = line
-                        Log.d(TAG, "<- " + if (line.length > LOG_MAX) line.take(LOG_MAX) + "…" else line)
+                        Log.d(TAG, "<- " + Redact.json(if (line.length > LOG_MAX) line.take(LOG_MAX) + "…" else line))
                     }
                     runCatching { onRaw?.invoke(line) }
                     runCatching { onEvent(parseEvent(JSONObject(line))) }
-                        .onFailure { DiagLog.w(TAG, "bad event: $line ($it)") }
+                        .onFailure { DiagLog.w(TAG, "bad event: ${Redact.json(line.take(300))} ($it)") }
                 }
             } catch (t: Throwable) {
                 DiagLog.i(TAG, "no daemon: $t")
