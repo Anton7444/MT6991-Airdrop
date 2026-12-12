@@ -216,4 +216,7 @@
     <string name="save_folder_internal_only">請選擇內部儲存空間中的資料夾。</string>
     <string name="auto_open_title">自動開啟接收的檔案</string>
     <string name="auto_open_sub">檔案一收到就打開。</string>
+    <string name="fast_send_title">傳送時加速</string>
+    <string name="fast_send_sub">Wi-Fi 在 149 以外的 5 GHz 頻道時，每次傳出檔案會切到 5 GHz 全速傳送，傳送期間 Wi-Fi 暫停，傳完恢復。傳送開始約慢 10 秒。接收不受影響。</string>
+    <string name="fast_send_auto_only">僅在頻道設為「自動」時可用。</string>
 </resources>

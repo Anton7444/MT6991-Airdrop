@@ -216,4 +216,7 @@
     <string name="save_folder_internal_only">Choose a folder in internal storage.</string>
     <string name="auto_open_title">Open received files</string>
     <string name="auto_open_sub">Show a file as soon as it arrives.</string>
+    <string name="fast_send_title">Faster sends</string>
+    <string name="fast_send_sub">When Wi-Fi is on a 5 GHz channel other than 149, each send moves to 5 GHz at full speed and Wi-Fi pauses until it is done. Sends take about 10 s longer to start. Receiving is unchanged.</string>
+    <string name="fast_send_auto_only">Only with the Auto channel.</string>
 </resources>

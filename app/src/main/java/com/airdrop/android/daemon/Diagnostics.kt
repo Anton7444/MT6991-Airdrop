@@ -43,7 +43,7 @@ object Diagnostics {
                     10,
                 ).trim())
                 line("AirDrop name", if (Hub.airDropName.value.isBlank()) "device name" else "custom")
-                line("Save folders", "media=${SaveDirs.mediaDir(ctx)} other=${SaveDirs.otherDir(ctx)} auto-open=${Hub.autoOpenReceived}")
+                line("Save folders", "media=${SaveDirs.mediaDir(ctx)} other=${SaveDirs.otherDir(ctx)} auto-open=${Hub.autoOpenReceived} fast-send=${Hub.fastSend.value}")
                 line("Daemon connected", Hub.connected.value.toString())
                 line("Daemon responsive", runCatching { RadioInstaller.daemonResponsive() }.getOrDefault(false).toString())
                 val st = Hub.status.value

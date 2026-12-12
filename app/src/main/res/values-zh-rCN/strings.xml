@@ -216,4 +216,7 @@
     <string name="save_folder_internal_only">请选择内部存储中的文件夹。</string>
     <string name="auto_open_title">自动打开接收的文件</string>
     <string name="auto_open_sub">文件一收到就打开。</string>
+    <string name="fast_send_title">发送时加速</string>
+    <string name="fast_send_sub">Wi-Fi 在 149 以外的 5 GHz 信道时，每次发送文件会切到 5 GHz 全速发送，发送期间 Wi-Fi 暂停，发完恢复。发送开始约慢 10 秒。接收不受影响。</string>
+    <string name="fast_send_auto_only">仅在信道设为“自动”时可用。</string>
 </resources>

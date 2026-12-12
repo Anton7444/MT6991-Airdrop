@@ -783,6 +783,22 @@ fun SettingsScreen(padding: PaddingValues) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                val fastSend by Hub.fastSend.collectAsStateWithLifecycle()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.fast_send_title), style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            stringResource(if (channel == Hub.Channel.Auto) R.string.fast_send_sub else R.string.fast_send_auto_only),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = fastSend && channel == Hub.Channel.Auto,
+                        onCheckedChange = Hub::setFastSend,
+                        enabled = channel == Hub.Channel.Auto,
+                    )
+                }
             }
 
             UpdateCard()

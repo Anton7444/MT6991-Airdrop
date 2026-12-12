@@ -85,12 +85,14 @@ object Island {
     @Volatile private var sawDownSince = 0L
 
     /**
-     * Wi-Fi on channel 149 (5745 MHz) is the channel AirDrop uses, so a send has nothing to win from Wi-Fi
-     * yielding: both run on one channel without switching, and pausing Wi-Fi would only cut the connection.
+     * Stepping Wi-Fi aside only speeds a send up when AirDrop idles on channel 6, which is when Wi-Fi is on a
+     * 5 GHz channel other than 149 (5745 MHz). With Wi-Fi on 149, on 2.4 GHz or off, AirDrop is already on
+     * 149 at full speed, and pausing Wi-Fi would only cut the connection.
      */
     @Suppress("DEPRECATION")
-    private fun wifiOnAirDropChannel(): Boolean = runCatching {
-        app.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.frequency == 5745
+    private fun yieldHelps(): Boolean = runCatching {
+        val f = app.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.frequency ?: 0
+        f in 4900..5899 && f != 5745
     }.getOrDefault(false)
 
     private fun setYield(on: Boolean) {
@@ -99,7 +101,7 @@ object Island {
     }
 
     fun dispatchSend(mac: String, paths: List<String>, urls: List<String>, allowYield: Boolean = true, onUnreachable: () -> Unit) {
-        if (allowYield && yieldSends && coexWantedNow && !wifiOnAirDropChannel()) {
+        if (allowYield && yieldSends && coexWantedNow && yieldHelps()) {
             try {
                 module.log(android.util.Log.INFO, Module.TAG, "Wi-Fi steps aside for this send", null)
                 yielded = true
@@ -487,7 +489,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix15-wifi"
+    private const val BUILD = "fix16-fastsend"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 

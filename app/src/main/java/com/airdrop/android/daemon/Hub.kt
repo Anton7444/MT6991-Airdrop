@@ -217,15 +217,32 @@ object Hub {
         _channel.value = c
         prefs.edit().putString(CHANNEL_KEY, c.name).apply()
         DiagLog.i(TAG, "AirDrop channel set to $c")
-        Thread({ RadioInstaller.syncChannelPin(c.pin) }, "airdrop-channel").start()
+        pushPolicy()
     }
 
+    private val _fastSend = MutableStateFlow(false)
     /**
-     * There is no Wi-Fi policy any more: AirDrop always runs beside Wi-Fi (coexistence on) and never pauses or
-     * slows it. The share module is told not to make Wi-Fi yield for sends, and the old markers are cleared.
+     * "Faster sends", off by default: AirDrop still waits on 2.4 GHz beside 5 GHz Wi-Fi, but each send moves to
+     * channel 149 and pauses Wi-Fi until it is over (the share module turns coexistence off for it). Only with
+     * the Auto channel, and only when Wi-Fi is on a 5 GHz channel other than 149.
+     */
+    val fastSend: StateFlow<Boolean> = _fastSend
+
+    fun setFastSend(on: Boolean) {
+        _fastSend.value = on
+        prefs.edit().putBoolean(FAST_SEND_KEY, on).apply()
+        DiagLog.i(TAG, "faster sends ${if (on) "on" else "off"}")
+        pushPolicy()
+    }
+
+    private fun yieldForSends() = _fastSend.value && _channel.value == Channel.Auto
+
+    /**
+     * AirDrop runs beside Wi-Fi (coexistence on) and does not pause or slow it, except for sends when the user
+     * turned "faster sends" on. The old Wi-Fi-off marker is cleared.
      */
     private fun pushPolicy() {
-        askModule(Intent().putExtra("cmd", "policy").putExtra("yield", false))
+        askModule(Intent().putExtra("cmd", "policy").putExtra("yield", yieldForSends()))
         Thread({
             RadioInstaller.syncChannelMarker(false)
             RadioInstaller.syncChannelPin(_channel.value.pin)
@@ -236,9 +253,15 @@ object Hub {
 
     private fun startPolicyEngine() {
         policyScope.launch {
-            combine(_status, _airdrop, _connected) { st, on, up ->
-                on && up && st.coexAvailable && !st.coexWanted
-            }.distinctUntilChanged().collect { needOn -> if (needOn) setCoex(true) }
+            combine(_status, _airdrop, _connected, _outgoing) { st, on, up, out ->
+                on && up && st.coexAvailable && !st.coexWanted && out.values.none { it.active }
+            }.distinctUntilChanged().collectLatest { needOn ->
+                if (!needOn) return@collectLatest
+                // With faster sends the share module turns coexistence off just before a send and back on
+                // after it; give it that time before stepping in, in case it never got to turn it back on.
+                if (yieldForSends()) delay(FAST_SEND_GRACE_MS)
+                setCoex(true)
+            }
         }
         policyScope.launch {
             combine(_incoming, _outgoing) { inc, out ->
@@ -272,6 +295,8 @@ object Hub {
     private const val POLICY_KEY = "wifi_policy"
     private const val CHANNEL_KEY = "airdrop_channel"
     private const val NAME_KEY = "airdrop_name"
+    private const val FAST_SEND_KEY = "fast_send"
+    private const val FAST_SEND_GRACE_MS = 90_000L
     private const val NAME_SETTLE_MS = 6_000L
     private const val WIFI_OFF_BY_US = "wifi_off_by_us"
 
@@ -280,6 +305,7 @@ object Hub {
         ctx = app.applicationContext
         DiagLog.init(ctx)
         _airDropName.value = prefs.getString(NAME_KEY, null).orEmpty()
+        _fastSend.value = prefs.getBoolean(FAST_SEND_KEY, false)
         _channel.value = runCatching { Channel.valueOf(prefs.getString(CHANNEL_KEY, null) ?: "") }.getOrDefault(Channel.Auto)
         if (prefs.getBoolean(WIFI_OFF_BY_US, false)) {
             // An older build turned Wi-Fi off for a transfer and never got to turn it back on.
