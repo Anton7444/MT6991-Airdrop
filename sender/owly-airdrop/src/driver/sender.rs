@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use flate2::Compression;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_rustls::TlsConnector;
@@ -32,6 +32,41 @@ const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
 /// A write the receiver doesn't take in this long fails the transfer, so a
 /// receiver that stops reading can't hold the sender forever (SEC-10).
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Socket send buffer for uploads. AWDL leaves the channel many times a
+/// second; a deep buffer keeps the link busy across those gaps instead of
+/// stalling on a window the kernel sized for a quiet LAN.
+const SEND_BUFFER: u32 = 4 << 20;
+/// How much of the archive one upload write carries.
+const UPLOAD_CHUNK: usize = 256 << 10;
+
+/// The compressed archive for a file share, ready to upload.
+pub struct Prepared {
+    pub offer: Offer,
+    pub compressor: Compressor,
+    file: File,
+    len: u64,
+}
+
+impl Prepared {
+    /// Builds it on a blocking thread. Media doesn't compress, so the
+    /// archive is stored (deflate level 0): still valid gzip and DVZip,
+    /// written at disk speed instead of costing CPU before the `/Ask`.
+    pub async fn build(paths: Vec<PathBuf>, compressor: Compressor) -> io::Result<Self> {
+        let (offer, file, len) = tokio::task::spawn_blocking(move || prepare(&paths, compressor))
+            .await
+            .map_err(io::Error::other)??;
+        Ok(Prepared { offer, compressor, file, len })
+    }
+
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+}
+
+/// DVZip when the receiver's TXT flags allow it, else gzip.
+pub fn compressor_for(receiver_flags: u32) -> Compressor {
+    if receiver_flags & SUPPORTS_DVZIP != 0 { Compressor::DvZip } else { Compressor::Gzip }
+}
 
 /// What to send.
 #[derive(Debug, Clone)]
@@ -77,7 +112,10 @@ impl Sender {
     }
 
     async fn connect(&self, addr: SocketAddrV6) -> io::Result<TlsStream<TcpStream>> {
-        let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+        let socket = TcpSocket::new_v6()?;
+        // Best effort: a kernel cap (wmem_max) only makes it smaller.
+        let _ = socket.set_send_buffer_size(SEND_BUFFER);
+        let stream: TcpStream = timeout(CONNECT_TIMEOUT, socket.connect(addr.into()))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         stream.set_nodelay(true)?;
@@ -114,21 +152,29 @@ impl Sender {
         receiver_flags: u32,
         events: Option<mpsc::UnboundedSender<Event>>,
     ) -> io::Result<Outcome> {
-        let compressor = if receiver_flags & SUPPORTS_DVZIP != 0 {
-            Compressor::DvZip
-        } else {
-            Compressor::Gzip
-        };
-        let (offer, archive) = match payload {
-            Payload::Urls(urls) => (Offer::Urls(urls.clone()), None),
+        let prepared = match payload {
+            Payload::Urls(_) => None,
             Payload::Files(paths) => {
-                let paths = paths.clone();
-                let (offer, file, len) =
-                    tokio::task::spawn_blocking(move || prepare(&paths, compressor))
-                        .await
-                        .map_err(io::Error::other)??;
-                (offer, Some((file, len)))
+                Some(Prepared::build(paths.clone(), compressor_for(receiver_flags)).await?)
             }
+        };
+        self.send_prepared(addr, payload, prepared, events).await
+    }
+
+    /// [`Sender::send`] with the archive already built, so that it can be
+    /// built while the receiver is still being looked for. `prepared` must
+    /// be `Some` for files and `None` for links.
+    pub async fn send_prepared(
+        &self,
+        addr: SocketAddrV6,
+        payload: &Payload,
+        prepared: Option<Prepared>,
+        events: Option<mpsc::UnboundedSender<Event>>,
+    ) -> io::Result<Outcome> {
+        let (offer, archive, compressor) = match (payload, prepared) {
+            (Payload::Urls(urls), _) => (Offer::Urls(urls.clone()), None, Compressor::Gzip),
+            (Payload::Files(_), Some(p)) => (p.offer, Some((p.file, p.len)), p.compressor),
+            (Payload::Files(_), None) => return Err(invalid("a file share needs its archive".into())),
         };
         let transfer_id = uuid_v4()?;
         let body = archive.as_ref().map(|(_, len)| (compressor, *len));
@@ -216,7 +262,7 @@ async fn upload<S: AsyncWriteExt + Unpin>(
 ) -> io::Result<()> {
     let total = file.metadata().await?.len();
     write(stream, head).await?;
-    let mut buf = vec![0; 64 << 10];
+    let mut buf = vec![0; UPLOAD_CHUNK];
     let mut sent = 0;
     loop {
         let n = file.read(&mut buf).await?;
@@ -281,7 +327,7 @@ pub fn prepare(paths: &[PathBuf], compressor: Compressor) -> io::Result<(Offer, 
 
     let mut spool = tempfile::tempfile()?;
     let mut writer = ArchiveWriter {
-        encoder: Encoder::new(compressor, Compression::fast()),
+        encoder: Encoder::new(compressor, Compression::none()),
         out: io::BufWriter::new(&mut spool),
         ino: 1,
     };

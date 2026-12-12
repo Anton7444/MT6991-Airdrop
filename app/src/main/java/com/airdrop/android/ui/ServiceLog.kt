@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -154,6 +155,16 @@ fun ServiceLogScreen(onClose: () -> Unit) {
                             }) {
                                 if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                 else Icon(Icons.Rounded.Save, stringResource(R.string.save_report))
+                            }
+                            IconButton(enabled = !saving, onClick = {
+                                saving = true
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) { com.airdrop.android.daemon.Diagnostics.share(context) }
+                                    saving = false
+                                    if (!ok) android.widget.Toast.makeText(context, context.getString(R.string.report_failed), android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }) {
+                                Icon(Icons.Rounded.Share, stringResource(R.string.share_report))
                             }
                         },
                     )

@@ -1,10 +1,10 @@
 package com.airdrop.android
 
+import com.airdrop.android.daemon.DiagLog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.util.Log
 import com.airdrop.android.daemon.Hub
 import com.airdrop.android.daemon.Ipc
 
@@ -24,7 +24,7 @@ class ReceivedReceiver : BroadcastReceiver() {
         if (intent.action != Ipc.ACTION_RECEIVED) return
         if (!fromShareApp(context, intent)) return
         val name = intent.getStringExtra(Ipc.EXTRA_NAME)?.takeIf { it.isNotBlank() } ?: return
-        Log.i(TAG, "a received file was announced by the module: $name")
+        DiagLog.i(TAG, "a received file was announced by the module: $name")
         Hub.init(context)
         Hub.refreshInbox()
     }
@@ -39,7 +39,7 @@ private fun BroadcastReceiver.fromShareApp(context: Context, intent: Intent): Bo
         sender, shareUid, intent.`package` == context.packageName,
         intent.getStringExtra(Ipc.EXTRA_TOKEN), Ipc.appToken(context),
     )
-    if (!accepted) Log.w(TAG, "ignoring relay from uid=$sender")
+    if (!accepted) DiagLog.w(TAG, "ignoring relay from uid=$sender")
     return accepted
 }
 

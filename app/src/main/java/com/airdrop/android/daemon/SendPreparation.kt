@@ -105,3 +105,23 @@ internal fun stagedPath(dataDir: String, segments: List<String>): java.io.File? 
     if (segments.any { it.isEmpty() || it == "." || it == ".." || '/' in it || '\u0000' in it }) return null
     return java.io.File(dataDir, "cache/" + segments.joinToString("/"))
 }
+
+/**
+ * Where root reads a shared-storage file that MediaStore reports at [data] (its `_data` column), or null.
+ * Sending such a file by path skips the full copy into a cache before the first byte goes out: the
+ * daemon and the identity helper run as root and read `/data/media/<user>/…` directly, in any mount
+ * namespace. Paths that could step outside shared storage give null.
+ */
+internal fun mediaRootPath(data: String?): String? {
+    if (data.isNullOrBlank() || '\u0000' in data) return null
+    if (data.split('/').any { it == ".." || it == "." }) return null
+    Regex("^/storage/emulated/(\\d+)/(.+)$").find(data)?.let { return "/data/media/${it.groupValues[1]}/${it.groupValues[2]}" }
+    Regex("^/sdcard/(.+)$").find(data)?.let { return "/data/media/0/${it.groupValues[1]}" }
+    if (isMediaRootPath(data)) return data
+    return null
+}
+
+/** Whether [path] is a file under `/data/media/<user>/` with no step that could leave it. */
+internal fun isMediaRootPath(path: String): Boolean =
+    Regex("^/data/media/\\d+/.+").matches(path) && '\u0000' !in path &&
+        path.split('/').none { it == ".." || it == "." }

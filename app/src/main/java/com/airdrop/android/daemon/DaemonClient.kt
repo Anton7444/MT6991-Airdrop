@@ -108,7 +108,7 @@ class DaemonClient(
                 try {
                     s.outputStream.apply { write((cmd.toString() + "\n").toByteArray()); flush() }
                 } catch (t: Throwable) {
-                    Log.w(TAG, "write failed: $t")
+                    DiagLog.w(TAG, "write failed: $t")
                     synchronized(pending) { if (socket === s) socket = null }
                     drop(s)
                     onDrop?.invoke()
@@ -148,7 +148,7 @@ class DaemonClient(
             val s = socket ?: continue
             val asked = askedAt
             if (asked != 0L && android.os.SystemClock.elapsedRealtime() - asked > STALL_MS) {
-                Log.w(TAG, "the daemon stopped answering on this connection; reconnecting")
+                DiagLog.w(TAG, "the daemon stopped answering on this connection; reconnecting")
                 askedAt = 0L
                 drop(s)
                 continue
@@ -177,7 +177,7 @@ class DaemonClient(
                 val r = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
                 while (running.get()) {
                     val line = try { r.readLine() } catch (_: SocketTimeoutException) {
-                        Log.w(TAG, "daemon silent for ${READ_TIMEOUT_MS / 1000}s; reconnecting")
+                        DiagLog.w(TAG, "daemon silent for ${READ_TIMEOUT_MS / 1000}s; reconnecting")
                         null
                     } ?: break
                     askedAt = 0L
@@ -192,10 +192,10 @@ class DaemonClient(
                     }
                     runCatching { onRaw?.invoke(line) }
                     runCatching { onEvent(parseEvent(JSONObject(line))) }
-                        .onFailure { Log.w(TAG, "bad event: $line ($it)") }
+                        .onFailure { DiagLog.w(TAG, "bad event: $line ($it)") }
                 }
             } catch (t: Throwable) {
-                Log.i(TAG, "no daemon: $t")
+                DiagLog.i(TAG, "no daemon: $t")
             }
             synchronized(pending) { if (socket === s) socket = null }
             runCatching { s?.close() }

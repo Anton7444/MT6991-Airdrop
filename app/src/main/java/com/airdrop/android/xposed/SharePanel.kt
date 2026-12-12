@@ -52,6 +52,47 @@ object SharePanel {
     @Volatile private var ready = false
     private var scanning = false
 
+    // main thread only
+    private var daemonList: List<com.airdrop.android.daemon.Peer> = emptyList()
+    private var identityPeers: List<Pair<String, String>> = emptyList()
+    private var absent: Set<String> = emptySet()
+    /** Devices only the app's Apple ID search sees: sends to them go through the app, not the daemon. */
+    private val identityKeys = HashSet<String>()
+
+    /** From the app: the Contacts Only devices its identity found, and the devices that no longer answer. */
+    fun setIdentity(peers: List<Pair<String, String>>, gone: Set<String>) {
+        if (!ready) return
+        main.post {
+            identityPeers = peers
+            absent = gone.mapTo(HashSet()) { it.lowercase() }
+            rebuild()
+        }
+    }
+
+    /** The panel's AirDrop devices: the daemon's and the identity's, less those that have gone. */
+    private fun rebuild() {
+        val shown = LinkedHashMap<String, String>()
+        for (p in daemonList) if (p.mac.lowercase() !in absent) shown[PREFIX + p.mac] = p.name
+        val daemonKeys = daemonList.mapTo(HashSet()) { (PREFIX + it.mac).lowercase() }
+        identityKeys.clear()
+        for ((mac, name) in identityPeers) {
+            val key = PREFIX + mac
+            if (key.lowercase() in daemonKeys || mac.lowercase() in absent) continue
+            shown[key] = name
+            identityKeys += key
+        }
+        synchronized(peers) {
+            for ((key, name) in shown) {
+                val d = peers.getOrPut(key) { extended.getDeclaredConstructor().apply { isAccessible = true }.newInstance().also {
+                    call(it, "w", key); call(it, "P", key); call(it, "O", 0); call(it, "I", deviceState("IDLE"))
+                } }
+                call(d, "F", name); call(d, "D", System.currentTimeMillis())
+            }
+            peers.keys.removeAll { it !in shown && it !in outgoing }
+        }
+        refresh()
+    }
+
     private class Names(val wrapper: Class<*>, val extended: Class<*>, val manager: Class<*>, val service: Class<*>)
 
     private fun resolve(l: ClassLoader, bridge: DexKitBridge?): Names? {
@@ -243,18 +284,8 @@ object SharePanel {
             try {
                 when (event) {
                     is Event.Peers -> {
-                        val present = event.peers.map { PREFIX + it.mac }.toSet()
-                        synchronized(peers) {
-                            for (peer in event.peers) {
-                                val key = PREFIX + peer.mac
-                                val d = peers.getOrPut(key) { extended.getDeclaredConstructor().apply { isAccessible = true }.newInstance().also {
-                                    call(it, "w", key); call(it, "P", key); call(it, "O", 0); call(it, "I", deviceState("IDLE"))
-                                } }
-                                call(d, "F", peer.name); call(d, "D", System.currentTimeMillis())
-                            }
-                            peers.keys.removeAll { it !in present && it !in outgoing }
-                        }
-                        refresh()
+                        daemonList = event.peers
+                        rebuild()
                     }
                     is Event.Transfer -> {
                         val key = PREFIX + event.out.mac
@@ -295,7 +326,10 @@ object SharePanel {
         synchronized(phases) { if (phase == null) phases.remove(key) else phases[key] = phase }; refresh()
     }
     private fun cancel(key: String) {
-        if (!preparing.containsKey(key)) client.send(Cmd.cancel(key.removePrefix(PREFIX)), ttlMs = 0)
+        if (!preparing.containsKey(key)) {
+            if (key in identityKeys) Island.relayToApp(org.json.JSONObject().put("ev", "identity_cancel").put("mac", key.removePrefix(PREFIX)).toString())
+            else client.send(Cmd.cancel(key.removePrefix(PREFIX)), ttlMs = 0)
+        }
         if (outgoing.containsKey(key)) {
             outgoing.remove(key)?.let { f -> files.execute { f.deleteRecursively() } }
             preparing.remove(key)?.cancel()
@@ -338,6 +372,12 @@ object SharePanel {
                         val name = app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, task.signal)?.use { if (it.moveToFirst()) it.getString(0) else null }
                             .orEmpty().substringAfterLast('/').substringAfterLast('\\').ifBlank { "file-$index" }
                         val file = Island.uniqueFile(box, name)
+                        // A gallery file is linked, not copied: the daemon reads it in place as root.
+                        val direct = directSource(uri)
+                        if (direct != null && runCatching { android.system.Os.symlink(direct, file.path); true }.getOrDefault(false)) {
+                            paths.add(file.path)
+                            return@forEachIndexed
+                        }
                         task.copy(app.contentResolver.openInputStream(uri) ?: error("Cannot open $uri"), file)
                         paths.add(file.path)
                     }
@@ -348,6 +388,14 @@ object SharePanel {
                 main.post {
                     if (preparing[key] !== task || outgoing[key] != box) return@post
                     preparing.remove(key)
+                    if (key in identityKeys) {
+                        // A Contacts Only device: the app sends with the Apple ID and reports back as events.
+                        Island.relayToApp(
+                            org.json.JSONObject().put("ev", "identity_send").put("mac", key.removePrefix(PREFIX))
+                                .put("paths", org.json.JSONArray(paths)).put("urls", org.json.JSONArray(urls)).toString(),
+                        )
+                        return@post
+                    }
                     // Wi-Fi switching is disabled for panel sends. Enqueue only while
                     // this request still owns the slot, in the same order as cancellation.
                     client.send(command, ttlMs = 10_000L) {
@@ -361,6 +409,22 @@ object SharePanel {
             }
         }
     }
+
+    /**
+     * Where root can read [uri] in place, if it is a shared-storage file this process can see whole; null to
+     * copy it. The size check catches a pending or half-written MediaStore entry.
+     */
+    private fun directSource(uri: Uri): String? = runCatching {
+        if (uri.scheme != "content") return@runCatching null
+        app.contentResolver.query(uri, arrayOf("_data", OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (!c.moveToFirst()) return@use null
+            val data = c.getColumnIndex("_data").takeIf { it >= 0 }?.let { c.getString(it) } ?: return@use null
+            val size = c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !c.isNull(it) }?.let { c.getLong(it) } ?: return@use null
+            val root = com.airdrop.android.daemon.mediaRootPath(data) ?: return@use null
+            val seen = File(data)
+            root.takeIf { size > 0 && seen.isFile && seen.length() == size }
+        }
+    }.getOrNull()
 
     private fun failed(key: String, box: File, reason: String) {
         if (outgoing[key] != box) return

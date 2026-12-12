@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
 import com.airdrop.android.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -98,7 +97,7 @@ object AppleIdentity {
                 null
             } else message(out.firstNotNullOfOrNull { it.after("ERR") })
         } catch (e: Exception) {
-            Log.w(TAG, "identity import failed: $e")
+            DiagLog.w(TAG, "identity import failed: $e")
             app.getString(R.string.id_err_read)
         } finally {
             tmp.deleteRecursively()
@@ -120,7 +119,7 @@ object AppleIdentity {
                 null
             } else message(out.firstNotNullOfOrNull { it.after("ERR") })
         } catch (e: Exception) {
-            Log.w(TAG, "contacts import failed: $e")
+            DiagLog.w(TAG, "contacts import failed: $e")
             app.getString(R.string.id_err_read)
         } finally {
             pending.delete()
@@ -237,7 +236,7 @@ object AppleIdentity {
             while (SystemClock.elapsedRealtime() < searchUntil && File(dir, "key.pk8.der").exists()) {
                 round++
                 val started = SystemClock.elapsedRealtime()
-                runCatching { findRound(round) }.onFailure { Log.w(TAG, "identity search failed: $it") }
+                runCatching { findRound(round) }.onFailure { DiagLog.w(TAG, "identity search failed: $it") }
                 // A device may miss one round; drop it after two.
                 val now = SystemClock.elapsedRealtime()
                 // Keep one that was just sent to, so that the result stays on screen.
@@ -261,15 +260,24 @@ object AppleIdentity {
 
     private fun findRound(round: Int) {
         val cmd = "echo PID \$\$; exec ${quote(bin)} find ${quote(dir.path)} $IFACE $ROUND_SECONDS ${quote(deviceName())}"
+        // What each address answered, once per round: "does not list us" is the line that explains a
+        // Contacts Only device that never shows up (the other side does not have our Apple ID in its contacts).
+        val said = HashSet<String>()
+        var found = 0
         stream(cmd, ROUND_SECONDS + 20L) { line ->
             if (line.startsWith("PID ")) searchPid = line.substring(4).toIntOrNull()
             val f = line.split('\t')
             if (f.size >= 5 && f[0] == "PEER" && SystemClock.elapsedRealtime() < searchUntil) {
                 val target = Target(macOf(f[1]), f[4].ifBlank { app.getString(R.string.apple_device) }, f[1], f[2], f[3])
+                if (seen[target.mac] == null) DiagLog.i(TAG, "identity search: ${Redact.name(target.name)} (${Redact.mac(target.mac)}) lists us")
                 seen[target.mac] = target to round
+                found++
                 publish()
+            } else if ((f[0] == "LOG" || f[0] == "ERR") && f.size >= 2 && said.add(f[1].substringBefore(": ") + f[1].substringAfter(": ").take(40))) {
+                DiagLog.i(TAG, "identity search: ${f[1]}")
             }
         }
+        if (round == 1 || round % 10 == 0) DiagLog.i(TAG, "identity search round $round: $found device(s) list us, ${seen.size} shown")
         searchPid = null
     }
 
@@ -294,6 +302,7 @@ object AppleIdentity {
      * [report] gets the state, the bytes sent, the total and an error text.
      */
     fun send(target: Target, items: List<String>, cancelled: () -> Boolean, report: (SendState, Long, Long, String) -> Unit) {
+        DiagLog.i(TAG, "identity send to ${Redact.name(target.name)} (${Redact.mac(target.mac)}): ${items.size} item(s)")
         val cmd = "echo PID \$\$; exec ${quote(bin)} send ${quote(dir.path)} $IFACE ${quote(target.address)} " +
             "${quote(target.port)} ${quote(target.flags)} ${quote(deviceName())} ${quote(target.name)} " + items.joinToString(" ") { quote(it) }
         lastSend[target.mac] = SystemClock.elapsedRealtime()
@@ -316,7 +325,8 @@ object AppleIdentity {
                         else -> report(SendState.Failed, 0, 0, f[1].removePrefix("failed: "))
                     }
                 }
-                f[0] == "ERR" -> failure = f.getOrElse(1) { "" }
+                f[0] == "ERR" -> failure = f.getOrElse(1) { "" }.also { DiagLog.w(TAG, "identity send: error $it") }
+                f[0] == "LOG" -> DiagLog.i(TAG, "identity send: ${f.getOrElse(1) { "" }}")
                 else -> Unit
             }
         }
@@ -332,6 +342,48 @@ object AppleIdentity {
     fun cancel(mac: String) {
         val pid = sending.remove(mac) ?: return
         Thread { su("grep -q libairid /proc/$pid/cmdline && kill -9 $pid") }.start()
+    }
+
+    // ---- presence
+
+    private val presenceList get() = File(app.filesDir, "presence.macs")
+    @Volatile private var presenceThread: Thread? = null
+    @Volatile private var presencePid: Int? = null
+    @Volatile private var presenceStartedAt = 0L
+    @Volatile private var onKnock: ((String, Presence.Knock) -> Unit)? = null
+
+    /**
+     * Knocks on the AirDrop port of every device in [macs] every two seconds (as root, through the helper;
+     * no identity needed) and reports each answer to [knock]. Calling it again only updates the list.
+     */
+    fun watchPresence(macs: Collection<String>, knock: (String, Presence.Knock) -> Unit) {
+        if (!::app.isInitialized) return
+        onKnock = knock
+        runCatching { presenceList.writeText(macs.joinToString("\n") { it.lowercase() } + "\n") }
+        if (presenceThread?.isAlive == true) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - presenceStartedAt < 10_000L) return // the interface is not up yet; do not spin
+        presenceStartedAt = now
+        presenceThread = Thread({
+            val cmd = "echo PID \$\$; exec ${quote(bin)} presence $IFACE ${quote(presenceList.path)}"
+            stream(cmd, 6 * 3600L) { line ->
+                val f = line.split('\t')
+                when {
+                    line.startsWith("PID ") -> presencePid = line.substring(4).toIntOrNull()
+                    f[0] == "KNOCK" && f.size >= 3 -> Presence.parse(f[2])?.let { k -> onKnock?.invoke(f[1], k) }
+                    f[0] == "ERR" -> DiagLog.w(TAG, "presence watch: ${f.getOrElse(1) { "" }}")
+                }
+            }
+            presencePid = null
+        }, "airdrop-presence").apply { isDaemon = true; start() }
+    }
+
+    fun stopPresence() {
+        if (!::app.isInitialized) return
+        onKnock = null
+        presenceList.delete() // the helper ends by itself within a round once its list is gone
+        presencePid?.let { pid -> Thread { su("grep -q libairid /proc/$pid/cmdline && kill -9 $pid") }.start() }
+        presencePid = null
     }
 
     // ---- processes
@@ -363,7 +415,7 @@ object AppleIdentity {
             p.destroyForcibly()
             ""
         } else p.inputStream.bufferedReader().readText()
-    }.getOrElse { Log.w(TAG, "su failed: $it"); "" }
+    }.getOrElse { DiagLog.w(TAG, "su failed: $it"); "" }
 
     private fun stream(cmd: String, timeoutSec: Long, line: (String) -> Unit) {
         val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()

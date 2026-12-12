@@ -1,7 +1,6 @@
 package com.airdrop.android.daemon
 
 import android.content.Context
-import android.util.Log
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -58,7 +57,7 @@ object RadioInstaller {
                 "com.airdrop.android.daemon.LsposedSetup grant ${ctx.packageName} ${Ipc.SHARE_PKG} $apk 2>&1",
             30,
         )
-        Log.i(TAG, "LSPosed grant: ${out.trim().lines().lastOrNull().orEmpty()}")
+        DiagLog.i(TAG, "LSPosed grant: ${out.trim().lines().lastOrNull().orEmpty()}")
         if (!out.contains("granted")) return false
         runCatching {
             val c = android.content.ComponentName(ctx, com.airdrop.android.BootReceiver::class.java)
@@ -66,7 +65,7 @@ object RadioInstaller {
             val keep = android.content.pm.PackageManager.DONT_KILL_APP
             pm.setComponentEnabledSetting(c, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, keep)
             pm.setComponentEnabledSetting(c, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, keep)
-        }.onFailure { Log.w(TAG, "could not nudge LSPosed: $it") }
+        }.onFailure { DiagLog.w(TAG, "could not nudge LSPosed: $it") }
         return true
     }
 
@@ -192,7 +191,7 @@ object RadioInstaller {
                 ).joinToString("\n", postfix = "\n"),
             )
             val out = su("nsenter --mount=/proc/1/ns/mnt -- sh ${script.path} $token 2>&1 || sh ${script.path} $token", 20)
-            Log.i(TAG, "bridge token: ${out.lines().lastOrNull { it.isNotBlank() }?.trim() ?: "unchanged"}")
+            DiagLog.i(TAG, "bridge token: ${out.lines().lastOrNull { it.isNotBlank() }?.trim() ?: "unchanged"}")
         } finally {
             script.delete()
         }
@@ -261,16 +260,13 @@ object RadioInstaller {
     fun installedVersion(): String? =
         su("grep ^version= $DIR/module.prop 2>/dev/null", 20).trim().removePrefix("version=").ifEmpty { null }
 
-    /** Export only fixed fields. Never copy raw logs, device IDs, peers or file names. */
+    /**
+     * Saves the full diagnostic report ([Diagnostics.build]) to Download. Personal details are replaced by
+     * stable tokens before anything is written; see [Redact].
+     */
     fun saveReport(ctx: Context): String? {
-        val name = "AirDrop-report-${System.currentTimeMillis()}.txt"
-        val report = buildString {
-            appendLine("Android API: ${android.os.Build.VERSION.SDK_INT}")
-            appendLine("Supported model: ${isMt6991()}")
-            appendLine("Radio matches APK: ${bundledVersion(ctx)?.let { it == installedVersion() } == true}")
-            appendLine("Daemon responsive: ${responsive()}")
-            appendLine("Interface present: ${File("/sys/class/net/wonder0").exists()}")
-        }
+        val name = "AirDrop-report-${java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())}.txt"
+        val report = Diagnostics.build(ctx)
         val resolver = ctx.contentResolver
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -289,6 +285,12 @@ object RadioInstaller {
             return null
         }
     }
+
+    /** Whether a fresh client gets a status answer from the daemon within five seconds. */
+    fun daemonResponsive(): Boolean = responsive()
+
+    /** Runs [cmd] as root for the report; empty when root does not answer. */
+    internal fun rootOutput(cmd: String, timeoutSec: Long = 20): String = su(cmd, timeoutSec)
 
     private fun responsive(): Boolean {
         val reply = java.util.concurrent.CountDownLatch(1)
@@ -333,7 +335,7 @@ object RadioInstaller {
     fun viewAsRoot(uri: String, mime: String): Boolean {
         val quoted = uri.replace("'", "'\\''")
         val out = su("am start -a android.intent.action.VIEW -d '$quoted' -t '$mime'", 20)
-        Log.i(TAG, "opening as root: $uri ($mime) -> ${out.trim().lines().firstOrNull().orEmpty()}")
+        DiagLog.i(TAG, "opening as root: $uri ($mime) -> ${out.trim().lines().firstOrNull().orEmpty()}")
         return out.contains("Starting:")
     }
 
@@ -344,12 +346,21 @@ object RadioInstaller {
                 "-d 'content://com.android.externalstorage.documents/document/primary%3ADownload%2FOwly'",
             20,
         )
-        Log.i(TAG, "showing the folder as root -> ${out.trim().lines().firstOrNull().orEmpty()}")
+        DiagLog.i(TAG, "showing the folder as root -> ${out.trim().lines().firstOrNull().orEmpty()}")
         return out.contains("Starting:")
     }
 
     fun fileSize(path: String): Long =
         su("stat -c %s '${path.replace("'", "'\\''")}'", 10).trim().toLongOrNull() ?: -1L
+
+    /** Sizes of [paths] as root sees them, in one shell; -1 for a file root cannot read. */
+    fun fileSizes(paths: List<String>): List<Long> {
+        if (paths.isEmpty()) return emptyList()
+        val list = paths.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" }
+        val out = su("for f in $list; do if [ -f \"\$f\" ] && [ -r \"\$f\" ]; then echo \"SZ \$(stat -L -c %s \"\$f\")\"; else echo 'SZ -1'; fi; done", 15)
+            .lines().map { it.trim() }.filter { it.startsWith("SZ ") }.map { it.removePrefix("SZ ") }
+        return paths.indices.map { out.getOrNull(it)?.toLongOrNull() ?: -1L }
+    }
 
     fun catTo(path: String, out: java.io.OutputStream): Boolean = try {
         val p = ProcessBuilder("su", "-c", "cat '${path.replace("'", "'\\''")}'").redirectErrorStream(false).start()
@@ -357,7 +368,7 @@ object RadioInstaller {
         p.inputStream.use { it.copyTo(out) }
         if (!p.waitFor(30, TimeUnit.SECONDS)) { p.destroyForcibly(); false } else p.exitValue() == 0
     } catch (t: Throwable) {
-        Log.w(TAG, "cat $path failed: $t"); false
+        DiagLog.w(TAG, "cat $path failed: $t"); false
     }
 
     private fun su(cmd: String, timeoutSec: Long): String = try {

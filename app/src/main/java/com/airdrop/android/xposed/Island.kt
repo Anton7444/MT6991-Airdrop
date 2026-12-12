@@ -461,6 +461,21 @@ object Island {
                         }
                     }
                     "open" -> relayShow(i.getStringExtra("name"), i.getBooleanExtra("folder", false))
+                    // What only the app knows: the Apple ID's contact hashes for our BLE wake, the Contacts
+                    // Only devices its search found, and the listed devices that no longer answer.
+                    "identity" -> {
+                        com.airdrop.android.ble.BleWakeAdvertiser.setContactHashes(i.getStringExtra("hashes"))
+                        val peers = runCatching { org.json.JSONArray(i.getStringExtra("peers") ?: "[]") }.getOrNull()
+                        val list = if (peers == null) emptyList() else (0 until peers.length()).mapNotNull { n ->
+                            peers.optJSONObject(n)?.let { o -> o.optString("mac").takeIf { it.isNotBlank() }?.let { it to o.optString("name") } }
+                        }
+                        SharePanel.setIdentity(list, i.getStringArrayListExtra("absent")?.toSet().orEmpty())
+                    }
+                    // Progress of a send the app runs for the panel (an Apple ID send), shown like the daemon's.
+                    "event" -> i.getStringExtra("json")?.let { json ->
+                        runCatching { onEvent(com.airdrop.android.daemon.parseEvent(org.json.JSONObject(json))) }
+                            .onFailure { module.log(android.util.Log.WARN, Module.TAG, "bad event from the app", it) }
+                    }
                 }
             }
         }
@@ -472,7 +487,7 @@ object Island {
         module.log(android.util.Log.INFO, Module.TAG, "bridge ready ($BUILD)", null)
     }
 
-    private const val BUILD = "fix13-keepalive"
+    private const val BUILD = "fix14-presence"
 
     private const val SHARE_STATE_KEY = "oshare_state"
 
@@ -527,6 +542,15 @@ object Island {
             val copy = com.airdrop.android.daemon.SendPreparation()
             try {
                 val used = HashSet<String>()
+                // Files the app found in shared storage: root reads them in place, so only a link is made.
+                val directNames = i.getStringArrayListExtra("direct_names").orEmpty()
+                val directPaths = i.getStringArrayListExtra("direct_paths").orEmpty()
+                for ((name, target) in directNames.zip(directPaths)) {
+                    if (!com.airdrop.android.daemon.isMediaRootPath(target)) error("refusing a direct path outside shared storage")
+                    val link = File(box, uniqueName(used, name))
+                    android.system.Os.symlink(target, link.path)
+                    paths += link.path
+                }
                 for (uri in uris) {
                     val staged = stagedByApp(uri)
                     if (staged != null) {
@@ -611,7 +635,11 @@ object Island {
     private val RELAYED = setOf(
         "native_receive",
         "peers", "transfer", "incoming", "receiving", "received", "urls", "withdrawn", "failed", "show", "wake", "pong", "search",
+        "identity_send", "identity_cancel",
     )
+
+    /** Sends one event line to the app, the way daemon events reach it. */
+    fun relayToApp(json: String) = relay(json)
 
     private val lastRelayAt = ConcurrentHashMap<String, Long>()
     @Volatile private var lastRelayLog = 0L

@@ -32,7 +32,11 @@ if [ -f "$D/bin/stack.sh" ]; then
 fi
 if [ -f "$S/stack/tcp-saved" ]; then
     while read -r k v; do
-        case "$k" in tcp_*) [ -n "$v" ] && echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null ;; esac
+        [ -n "$v" ] || continue
+        case "$k" in
+            tcp_*) echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null ;;
+            core/*|ipv4/tcp_*) echo "$v" > "/proc/sys/net/$k" 2>/dev/null ;;
+        esac
     done < "$S/stack/tcp-saved"
     rm -f "$S/stack/tcp-saved"
 fi

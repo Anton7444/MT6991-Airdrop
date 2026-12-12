@@ -87,6 +87,12 @@ SETMETHOD_FILE=$STATE/setmethod
 # previous values are put back afterwards (and by remove.sh).
 TCP_SAVED=$STATE/tcp-saved
 TCP_KNOBS="tcp_slow_start_after_idle:0 tcp_no_metrics_save:1"
+# Socket buffers, for the same reason: the window has to cover the radio's
+# off-channel gaps or a send stalls on every one of them. Android caps the
+# send buffer at 4 MB with a 16 KB start; 16 MB with a 512 KB start lets a
+# send reach full speed in the first second (OPAirDrop does the same for its
+# AWDL sends). Only ever raised, never lowered, and put back like the rest.
+BUF_KNOBS="core/wmem_max:16777216 core/rmem_max:16777216 ipv4/tcp_wmem:524288,2097152,16777216 ipv4/tcp_rmem:524288,2097152,16777216"
 tune_tcp() {
     for kv in $TCP_KNOBS; do
         k=${kv%%:*}; v=${kv#*:}; f=/proc/sys/net/ipv4/$k
@@ -94,11 +100,25 @@ tune_tcp() {
         grep -q "^$k " "$TCP_SAVED" 2>/dev/null || echo "$k $(cat "$f")" >> "$TCP_SAVED"
         echo "$v" > "$f" 2>/dev/null
     done
+    for kv in $BUF_KNOBS; do
+        k=${kv%%:*}; v=$(echo "${kv#*:}" | tr ',' ' '); f=/proc/sys/net/$k
+        [ -w "$f" ] || continue
+        cur=$(cat "$f" 2>/dev/null)
+        # The largest figure decides: leave a system that already allows more alone.
+        cur_max=${cur##*[!0-9]}; want_max=${v##* }
+        [ -n "$cur_max" ] && [ "$cur_max" -ge "$want_max" ] 2>/dev/null && continue
+        grep -q "^$k " "$TCP_SAVED" 2>/dev/null || echo "$k $cur" >> "$TCP_SAVED"
+        echo "$v" > "$f" 2>/dev/null
+    done
 }
 restore_tcp() {
     [ -f "$TCP_SAVED" ] || return 0
     while read -r k v; do
-        case "$k" in tcp_*) [ -n "$v" ] && echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null ;; esac
+        [ -n "$v" ] || continue
+        case "$k" in
+            tcp_*) echo "$v" > "/proc/sys/net/ipv4/$k" 2>/dev/null ;;
+            core/*|ipv4/tcp_*) echo "$v" > "/proc/sys/net/$k" 2>/dev/null ;;
+        esac
     done < "$TCP_SAVED"
     rm -f "$TCP_SAVED"
 }

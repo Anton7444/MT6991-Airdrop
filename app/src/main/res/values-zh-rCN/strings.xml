@@ -174,7 +174,8 @@
     <string name="log_refresh">刷新</string>
     <string name="restart_share">重启 OnePlus Share</string>
     <string name="health_outdated">AirDrop 服务版本过旧</string>
-    <string name="save_report">保存匿名摘要</string>
+    <string name="save_report">保存诊断报告</string>
+    <string name="share_report">分享诊断报告</string>
     <string name="report_saved">报告已保存到 %1$s</string>
     <string name="report_failed">无法保存报告</string>
     <string name="id_title">Apple ID 身份（仅限联系人）</string>

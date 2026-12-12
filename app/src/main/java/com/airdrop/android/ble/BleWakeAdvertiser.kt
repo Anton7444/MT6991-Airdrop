@@ -1,5 +1,6 @@
 package com.airdrop.android.ble
 
+import com.airdrop.android.daemon.DiagLog
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -13,7 +14,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import android.util.Log
 import java.util.concurrent.TimeUnit
 import com.airdrop.android.daemon.AppleIdentity
 import kotlin.random.Random
@@ -67,7 +67,7 @@ object BleWakeAdvertiser {
         p[2] = VERSION_3.toByte()
         Random.nextBytes(p, 3, 6)
         p[6] = 0; p[7] = 0; p[8] = 0
-        val hashes = AppleIdentity.bleHashes
+        val hashes = AppleIdentity.bleHashes ?: contactHashes
         if (hashes != null && hashes.length == 16) {
             // With an imported identity: a Contacts Only device wakes only for hashes it knows.
             p[10] = VERSION_3_MARKER.toByte()
@@ -78,19 +78,40 @@ object BleWakeAdvertiser {
         return p
     }
 
+    /**
+     * The imported identity's contact hashes, handed over by the app. The share app's process advertises for
+     * its own panel, and has no identity of its own; without these a Contacts Only iPhone never wakes for it.
+     */
+    @Volatile var contactHashes: String? = null
+        private set
+
+    fun setContactHashes(hashes: String?) {
+        val clean = hashes?.takeIf { it.matches(Regex("[a-fA-F0-9]{16}")) }
+        if (clean == contactHashes) return
+        contactHashes = clean
+        onThread {
+            val ctx = app
+            if (running && holds.isNotEmpty() && ctx != null) {
+                DiagLog.i(TAG, "$MARK contact hashes ${if (clean == null) "cleared" else "set"}; restarting the advertisement")
+                end("contact hashes changed")
+                begin(ctx, holds.first(), "new contact hashes")
+            }
+        }
+    }
+
     fun hex(b: ByteArray): String = b.joinToString(" ") { "%02x".format(it) }
 
     fun start(reason: String, holdMs: Long = 0) {
         val ctx = app
         if (ctx == null) {
-            Log.w(TAG, "$MARK start($reason) ignored: no context (attach() not called)")
+            DiagLog.w(TAG, "$MARK start($reason) ignored: no context (attach() not called)")
             return
         }
         onThread {
             holds.add(reason)
             if (holdMs > 0) holdsIn[reason] = SystemClock.elapsedRealtime() + holdMs
             if (running) {
-                Log.i(TAG, "$MARK hold+ $reason (holds=${holds.size}) already advertising for ${(SystemClock.elapsedRealtime() - startedAt) / 1000}s")
+                DiagLog.i(TAG, "$MARK hold+ $reason (holds=${holds.size}) already advertising for ${(SystemClock.elapsedRealtime() - startedAt) / 1000}s")
                 armSweep()
                 return@onThread
             }
@@ -102,7 +123,7 @@ object BleWakeAdvertiser {
         onThread {
             if (!holds.remove(reason)) return@onThread
             holdsIn.remove(reason)
-            Log.i(TAG, "$MARK hold- $reason (holds=${holds.size})")
+            DiagLog.i(TAG, "$MARK hold- $reason (holds=${holds.size})")
             if (holds.isEmpty()) end("last hold released")
         }
     }
@@ -110,7 +131,7 @@ object BleWakeAdvertiser {
     fun stopAll(reason: String) {
         onThread {
             if (holds.isEmpty() && !running) return@onThread
-            Log.i(TAG, "$MARK stop-all $reason (holds=${holds.toList()})")
+            DiagLog.i(TAG, "$MARK stop-all $reason (holds=${holds.toList()})")
             holds.clear(); holdsIn.clear()
             end(reason)
         }
@@ -124,13 +145,13 @@ object BleWakeAdvertiser {
 
     private fun begin(ctx: Context, reason: String, why: String) {
         if (callback != null && !running && SystemClock.elapsedRealtime() - startIssuedAt > START_ANSWER_MS) {
-            Log.w(TAG, "$MARK previous start was never answered; abandoning it")
+            DiagLog.w(TAG, "$MARK previous start was never answered; abandoning it")
             val adv = advertiser; val cb = callback
             callback = null; advertiser = null
             stopAdvertisement(adv, cb)
         }
         if (starting || callback != null) {
-            Log.i(TAG, "$MARK begin($reason) skipped: a start is already in flight")
+            DiagLog.i(TAG, "$MARK begin($reason) skipped: a start is already in flight")
             return
         }
         starting = true
@@ -143,7 +164,7 @@ object BleWakeAdvertiser {
 
     private fun beginInner(ctx: Context, reason: String, why: String) {
         if (!permissions(ctx)) {
-            Log.w(TAG, "$MARK cannot advertise ($why for $reason): BLUETOOTH_ADVERTISE/BLUETOOTH_CONNECT not granted")
+            DiagLog.w(TAG, "$MARK cannot advertise ($why for $reason): BLUETOOTH_ADVERTISE/BLUETOOTH_CONNECT not granted")
             holds.clear(); holdsIn.clear()
             scheduleIdle()
             return
@@ -152,18 +173,18 @@ object BleWakeAdvertiser {
         val manager = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter: BluetoothAdapter? = manager?.adapter
         if (adapter == null) {
-            Log.w(TAG, "$MARK cannot advertise ($why for $reason): no BluetoothAdapter on SDK ${Build.VERSION.SDK_INT}")
+            DiagLog.w(TAG, "$MARK cannot advertise ($why for $reason): no BluetoothAdapter on SDK ${Build.VERSION.SDK_INT}")
             fail(adapterOff = true)
             return
         }
         if (!adapter.isEnabled) {
-            Log.w(TAG, "$MARK cannot advertise ($why for $reason): adapter ${adapter.state} is not on")
+            DiagLog.w(TAG, "$MARK cannot advertise ($why for $reason): adapter ${adapter.state} is not on")
             fail(adapterOff = true)
             return
         }
         val adv = adapter.bluetoothLeAdvertiser
         if (adv == null) {
-            Log.w(TAG, "$MARK cannot advertise ($why for $reason): BluetoothAdapter.bluetoothLeAdvertiser is null (adapter ${adapter.state})")
+            DiagLog.w(TAG, "$MARK cannot advertise ($why for $reason): BluetoothAdapter.bluetoothLeAdvertiser is null (adapter ${adapter.state})")
             fail(adapterOff = false)
             return
         }
@@ -185,7 +206,7 @@ object BleWakeAdvertiser {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
                 onThread {
                     running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
-                    Log.i(
+                    DiagLog.i(
                         TAG,
                         "$MARK advertising AirDrop wake ($why for $reason): mode=${settingsInEffect.mode} " +
                             "tx=${settingsInEffect.txPowerLevel} connectable=${settingsInEffect.isConnectable} " +
@@ -200,13 +221,13 @@ object BleWakeAdvertiser {
                     when (errorCode) {
                         AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> {
                             running = true; startedAt = SystemClock.elapsedRealtime(); retries = 0
-                            Log.w(TAG, "$MARK start answered ALREADY_STARTED; advertisement is up, keeping ${holds.size} hold(s)")
+                            DiagLog.w(TAG, "$MARK start answered ALREADY_STARTED; advertisement is up, keeping ${holds.size} hold(s)")
                             armSweep()
                         }
                         else -> {
                             running = false
                             if (callback === this) { callback = null; advertiser = null }
-                            Log.w(TAG, "$MARK start failed: ${failureName(errorCode)} (for $reason)")
+                            DiagLog.w(TAG, "$MARK start failed: ${failureName(errorCode)} (for $reason)")
                             fail(adapterOff = false)
                         }
                     }
@@ -220,7 +241,7 @@ object BleWakeAdvertiser {
             adv.startAdvertising(settings, data, cb)
         } catch (t: Throwable) {
             callback = null; advertiser = null
-            Log.w(TAG, "$MARK startAdvertising threw for $reason: $t")
+            DiagLog.w(TAG, "$MARK startAdvertising threw for $reason: $t")
             fail(adapterOff = false)
         }
     }
@@ -234,7 +255,7 @@ object BleWakeAdvertiser {
         }
         val wait = if (retries >= MAX_RETRIES) SLOW_RETRY_MS else RETRY_MS * (retries + 1)
         if (retries < MAX_RETRIES) retries++
-        Log.i(TAG, "$MARK retrying in ${wait}ms (attempt $retries/$MAX_RETRIES, adapterOff=$adapterOff)")
+        DiagLog.i(TAG, "$MARK retrying in ${wait}ms (attempt $retries/$MAX_RETRIES, adapterOff=$adapterOff)")
         handler?.postDelayed({
             if (holds.isEmpty() || running) return@postDelayed
             val ctx = app ?: return@postDelayed
@@ -249,7 +270,7 @@ object BleWakeAdvertiser {
         advertiser = null; callback = null
         if (running || adv != null) {
             val secs = if (startedAt > 0) (SystemClock.elapsedRealtime() - startedAt) / 1000 else 0
-            Log.i(TAG, "$MARK advertising stopped after ${secs}s ($why, holdsEmpty=$held)")
+            DiagLog.i(TAG, "$MARK advertising stopped after ${secs}s ($why, holdsEmpty=$held)")
         }
         running = false; startedAt = 0L; retries = 0
         stopAdvertisement(adv, cb)
@@ -261,9 +282,9 @@ object BleWakeAdvertiser {
             try {
                 adv.stopAdvertising(cb)
             } catch (e: SecurityException) {
-                Log.w(TAG, "$MARK Bluetooth permission was revoked while stopping: $e")
+                DiagLog.w(TAG, "$MARK Bluetooth permission was revoked while stopping: $e")
             } catch (t: Throwable) {
-                Log.w(TAG, "$MARK stopAdvertising threw: $t")
+                DiagLog.w(TAG, "$MARK stopAdvertising threw: $t")
             }
         }
     }
@@ -286,10 +307,10 @@ object BleWakeAdvertiser {
             grantTried = true
             val pkg = ctx.packageName
             val out = su("pm grant $pkg ${Manifest.permission.BLUETOOTH_ADVERTISE}; pm grant $pkg ${Manifest.permission.BLUETOOTH_CONNECT}; echo done", 25)
-            Log.i(TAG, "$MARK granted own BLE permissions via su ($pkg): ${out.replace('\n', ' ')}")
+            DiagLog.i(TAG, "$MARK granted own BLE permissions via su ($pkg): ${out.replace('\n', ' ')}")
         }
         val ok = granted(ctx, Manifest.permission.BLUETOOTH_ADVERTISE) && granted(ctx, Manifest.permission.BLUETOOTH_CONNECT)
-        if (!ok) Log.w(TAG, "$MARK permissions still not granted: advertise=${granted(ctx, Manifest.permission.BLUETOOTH_ADVERTISE)} connect=${granted(ctx, Manifest.permission.BLUETOOTH_CONNECT)}")
+        if (!ok) DiagLog.w(TAG, "$MARK permissions still not granted: advertise=${granted(ctx, Manifest.permission.BLUETOOTH_ADVERTISE)} connect=${granted(ctx, Manifest.permission.BLUETOOTH_CONNECT)}")
         return ok
     }
 
@@ -310,7 +331,7 @@ object BleWakeAdvertiser {
         else ctx.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
     private fun onThread(block: () -> Unit) {
-        handler().post(Runnable { runCatching(block).onFailure { Log.w(TAG, "$MARK advertising task failed: $it") } })
+        handler().post(Runnable { runCatching(block).onFailure { DiagLog.w(TAG, "$MARK advertising task failed: $it") } })
     }
 
     private fun handler(): Handler {
@@ -329,7 +350,7 @@ object BleWakeAdvertiser {
     private val sweep = Runnable {
         val now = SystemClock.elapsedRealtime()
         holds.filter { holdsIn[it]?.let { d -> d > 0 && d <= now } == true }.forEach {
-            Log.i(TAG, "$MARK hold $it expired")
+            DiagLog.i(TAG, "$MARK hold $it expired")
             holds.remove(it); holdsIn.remove(it)
         }
         val ctx = app

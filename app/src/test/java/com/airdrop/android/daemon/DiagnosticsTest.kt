@@ -1,0 +1,64 @@
+package com.airdrop.android.daemon
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DiagnosticsTest {
+    @Test fun redactsPersonalDetailsButKeepsThemTraceable() {
+        val raw = "device list: 1 near: Anton's iPhone/aa:bb:cc:dd:ee:ff/iPhone17,1 at fe80::a8bb:ccff:fedd:eeff%awdl0 " +
+            "from foo.bar@example.com +852 9123 4567 sent 12345678 bytes"
+        val out = Redact.text(raw, listOf("Anton's iPhone"))
+        assertFalse(out.contains("Anton"))
+        assertFalse(out.contains("aa:bb:cc:dd:ee:ff"))
+        assertFalse(out.contains("example.com"))
+        assertFalse(out.contains("9123"))
+        assertFalse(out.contains("fe80::a8bb"))
+        assertTrue(out.contains("12345678 bytes"))
+        assertTrue(out.contains("iPhone17,1"))
+        assertTrue(out.contains(Redact.name("Anton's iPhone")))
+        assertTrue(out.contains(Redact.mac("aa:bb:cc:dd:ee:ff")))
+        assertEquals(Redact.mac("AA:BB:CC:DD:EE:FF"), Redact.mac("airdrop:aa:bb:cc:dd:ee:ff"))
+        assertTrue(Redact.name("Someone's iPad Pro").startsWith("iPad#"))
+        assertTrue(Redact.file("holiday.HEIC").endsWith(".HEIC"))
+    }
+
+    @Test fun timestampsAndVersionsSurvive() {
+        val line = "12-12 10:11:12.345 I AirDrop: radio 1.0.11-mt6991 at 2026-11-21T23:13:27.955625Z"
+        assertEquals(line, Redact.text(line))
+    }
+
+    @Test fun mediaPathsMapToWhatRootReads() {
+        assertEquals("/data/media/0/DCIM/Camera/a.jpg", mediaRootPath("/storage/emulated/0/DCIM/Camera/a.jpg"))
+        assertEquals("/data/media/10/Download/b.mp4", mediaRootPath("/storage/emulated/10/Download/b.mp4"))
+        assertEquals("/data/media/0/x", mediaRootPath("/sdcard/x"))
+        assertNull(mediaRootPath("/storage/emulated/0/../../data/system/x"))
+        assertNull(mediaRootPath("/data/data/com.app/files/a"))
+        assertNull(mediaRootPath("/storage/1234-ABCD/DCIM/a.jpg"))
+        assertNull(mediaRootPath(null))
+        assertTrue(isMediaRootPath("/data/media/0/DCIM/a.jpg"))
+        assertFalse(isMediaRootPath("/data/media/0/../../adb/x"))
+        assertFalse(isMediaRootPath("/data/adb/owly/x"))
+    }
+
+    @Test fun transferStatsSummariseASend() {
+        var now = 0L
+        val lines = ArrayList<String>()
+        val stats = TransferStats({ now }, { lines += it })
+        stats.send("m", Outgoing("m", SendState.Asking), "daemon")
+        now = 2_000
+        stats.send("m", Outgoing("m", SendState.Sending, 0, 10_485_760), "daemon")
+        now = 7_000
+        stats.send("m", Outgoing("m", SendState.Sending, 5_242_880, 10_485_760), "daemon")
+        now = 12_000
+        stats.send("m", Outgoing("m", SendState.Delivered), "daemon")
+        assertEquals(1, lines.size)
+        val l = lines[0]
+        assertTrue(l, l.contains("Delivered"))
+        assertTrue(l, l.contains("10.00 MB of 10.00 MB in 12.0 s"))
+        assertTrue(l, l.contains("waited 2.0 s"))
+        assertTrue(l, l.contains("1.00 MB/s"))
+    }
+}

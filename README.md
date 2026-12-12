@@ -40,6 +40,13 @@ Android SDK 36, JDK 17, Gradle 8.13. `app/src/main/radio/package-mt6991.py` rebu
 - `app/src/main/assets/radio-mt6991.zip` – prebuilt radio package
 - `kernel/mtk_wonder_dev` – source of the platform-device shim module
 
+## Reporting a problem
+
+Open the service log (Settings) and tap Share diagnostic report, or Save to put it in Download. The report holds
+the app log, the service and module logs, transfer timings and the device state. Device names, MACs, AWDL
+addresses, emails, phone numbers and file names are replaced by tokens such as `iPhone#1a2b3c`, the same token
+for the same device. Certificates, keys and contact hashes are never included.
+
 ## License
 
 GPL-3.0, see `LICENSE`. The radio package contains third-party components under their own licenses, listed in `NOTICE`.

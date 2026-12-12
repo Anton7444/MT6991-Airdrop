@@ -174,7 +174,8 @@
     <string name="log_refresh">Refresh</string>
     <string name="restart_share">Restart OnePlus Share</string>
     <string name="health_outdated">AirDrop service is outdated</string>
-    <string name="save_report">Save anonymous summary</string>
+    <string name="save_report">Save diagnostic report</string>
+    <string name="share_report">Share diagnostic report</string>
     <string name="report_saved">Report saved to %1$s</string>
     <string name="report_failed">Could not save the report</string>
     <string name="id_title">Apple ID identity (Contacts Only)</string>

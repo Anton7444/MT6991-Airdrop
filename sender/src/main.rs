@@ -5,6 +5,7 @@
 
 mod contacts;
 mod identity;
+mod presence;
 mod proxy;
 
 use std::collections::{HashMap, HashSet};
@@ -15,7 +16,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use owly_airdrop::driver::mdns::Mdns;
-use owly_airdrop::driver::sender::{Event, Payload, Sender};
+use owly_airdrop::driver::sender::{Event, Payload, Prepared, Sender, compressor_for};
 use owly_airdrop::proto::mdns::{BrowseEvent, SUPPORTS_DVZIP, service_id};
 use owly_airdrop::proto::sender::{Config, Outcome};
 
@@ -32,13 +33,14 @@ const USAGE: &str = "usage:
   airid find IDENTITY IFACE SECONDS NAME
   airid send IDENTITY IFACE ADDR PORT FLAGS NAME PEERNAME FILE-or-URL...
   airid contacts VCARD OUTFILE CODE,CODE
-  airid proxy IDENTITY IFACE PORT contacts|everyone CONTACTFILE";
+  airid proxy IDENTITY IFACE PORT contacts|everyone CONTACTFILE
+  airid presence IFACE MACFILE";
 
 fn clean(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
-fn scope(iface: &str) -> io::Result<u32> {
+pub(crate) fn scope(iface: &str) -> io::Result<u32> {
     let name = std::ffi::CString::new(iface)?;
     // SAFETY: a NUL-terminated string that outlives the call.
     match unsafe { libc::if_nametoindex(name.as_ptr()) } {
@@ -186,18 +188,44 @@ async fn send(args: &[String]) -> Result<(), String> {
     } else {
         Payload::Files(files.iter().map(PathBuf::from).collect())
     };
+    // Build the archive while the receiver is looked for: both take seconds,
+    // and neither needs the other. The receiver's flags only pick DVZip or
+    // gzip; a guess from the search is right nearly always, and a wrong one
+    // is rebuilt below.
+    let started = std::time::Instant::now();
+    let mut building = match &payload {
+        Payload::Files(paths) => Some(tokio::spawn(Prepared::build(paths.clone(), compressor_for(found.2)))),
+        Payload::Urls(_) => None,
+    };
     // A refused connection means nothing was sent, so it is safe to look again.
     let mut tries = 0;
+    let mut prepared: Option<Prepared> = None;
     let outcome = loop {
         tries += 1;
         let (target, flags) = locate(&sender, iface, index, found, peer).await.ok_or("not_listening")?;
+        println!("LOG\tlistening at {target} after {} ms", started.elapsed().as_millis());
+        if let Some(task) = building.take() {
+            let built = task.await.map_err(|e| e.to_string())?.map_err(|e| format!("prepare: {e}"))?;
+            println!("LOG\tarchive {} bytes ready after {} ms", built.len(), started.elapsed().as_millis());
+            prepared = Some(built);
+        }
+        if let (Payload::Files(paths), Some(p)) = (&payload, &prepared) {
+            if p.compressor != compressor_for(flags) {
+                println!("LOG\treceiver flags changed; rebuilding the archive");
+                prepared = Some(Prepared::build(paths.clone(), compressor_for(flags)).await.map_err(|e| format!("prepare: {e}"))?);
+            }
+        }
         let (events, mut updates) = tokio::sync::mpsc::unbounded_channel();
         let printer = tokio::spawn(async move {
             let mut shown = 0;
+            let mut first: Option<std::time::Instant> = None;
+            let mut last = (0u64, 0u64);
             while let Some(event) = updates.recv().await {
                 match event {
                     Event::Accepted => println!("ACCEPTED"),
                     Event::Progress(p) => {
+                        first.get_or_insert_with(std::time::Instant::now);
+                        last = (p.sent, p.total);
                         let percent = p.sent * 100 / p.total.max(1);
                         if percent != shown {
                             shown = percent;
@@ -206,8 +234,19 @@ async fn send(args: &[String]) -> Result<(), String> {
                     }
                 }
             }
+            if let Some(first) = first {
+                let ms = first.elapsed().as_millis().max(1) as u64;
+                println!("LOG\tuploaded {} of {} bytes in {ms} ms ({} KB/s)", last.0, last.1, last.0 / ms);
+            }
         });
-        let result = sender.send(target, &payload, flags, Some(events)).await;
+        // A retry after a refused connection needs the archive again.
+        let attempt = match &payload {
+            Payload::Files(paths) if tries > 1 && prepared.is_none() => {
+                Some(Prepared::build(paths.clone(), compressor_for(flags)).await.map_err(|e| format!("prepare: {e}"))?)
+            }
+            _ => prepared.take(),
+        };
+        let result = sender.send_prepared(target, &payload, attempt, Some(events)).await;
         let _ = printer.await;
         match result {
             Ok(outcome) => break outcome,
@@ -257,6 +296,7 @@ async fn run(args: Vec<String>) -> Result<(), String> {
             println!("OK\t{cards}");
             Ok(())
         }
+        ["presence", iface, list] => presence::run(iface, Path::new(list)).await,
         ["proxy", dir, iface, port, mode, contacts] => {
             proxy::run(
                 Path::new(dir),
