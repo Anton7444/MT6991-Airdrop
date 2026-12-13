@@ -253,7 +253,6 @@ object SharePanel {
     fun onConnection(connected: Boolean) {
         if (!ready) return
         if (!connected) {
-            if (Island.flipping) return
             main.post { failAll("The AirDrop service restarted") }
             return
         }
@@ -416,15 +415,9 @@ object SharePanel {
                 }
                 check(paths.isNotEmpty() || urls.isNotEmpty()) { "Nothing shared" }
                 val command = Cmd.send(key.removePrefix(PREFIX), paths, urls)
-                // With faster sends on, a large send moves to 5 GHz first (blocks this worker, not the UI).
-                if (!viaIdentity && paths.isNotEmpty()) {
-                    task.checkActive()
-                    Island.stepAsideIfWorth(totalBytes, key.removePrefix(PREFIX)) { task.cancelled }
-                    if (task.cancelled) Island.abandonStepAside()
-                    task.checkActive()
-                }
+                task.checkActive()
                 main.post {
-                    if (preparing[key] !== task || outgoing[key] != box) { Island.abandonStepAside(); return@post }
+                    if (preparing[key] !== task || outgoing[key] != box) return@post
                     preparing.remove(key)
                     if (viaIdentity) {
                         // A Contacts Only device: the app sends with the Apple ID and reports back as events.
@@ -441,7 +434,6 @@ object SharePanel {
                     // Enqueue only while this request still owns the slot, in the same order as cancellation.
                     Island.askAppToWake(key.removePrefix(PREFIX))
                     client.send(command, ttlMs = 10_000L) {
-                        Island.abandonStepAside()
                         main.post { failed(key, box, "The AirDrop service is not responding") }
                     }
                 }

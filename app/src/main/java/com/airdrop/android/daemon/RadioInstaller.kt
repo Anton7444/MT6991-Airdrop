@@ -198,9 +198,7 @@ object RadioInstaller {
         }
     }
 
-    fun setWifi(on: Boolean) {
-        suDetached("svc wifi ${if (on) "enable" else "disable"}")
-    }
+    fun restoreWifi() = suDetached("svc wifi enable")
 
     private const val WATCH_PID = "/data/adb/owly/stack/watch.pid"
 
@@ -462,7 +460,8 @@ object RadioInstaller {
      */
     fun radioChannels(): Pair<Int, Int> {
         val out = su(
-            "echo \"W \$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ { print int(\$2); exit }')\"; " +
+            "MODDIR=$DIR; if [ -r $DIR/bin/channel.sh ]; then . $DIR/bin/channel.sh; " +
+                "echo W \$(wifi_freq); else echo W \$(iw dev wlan0 link 2>/dev/null | awk '/freq:/ { print int(\$2); exit }'); fi; " +
                 "for p in \$(pidof owly); do echo \"E \$(readlink /proc/\$p/exe)\"; done",
             10,
         )
@@ -531,26 +530,9 @@ object RadioInstaller {
         "[su failed: $t]"
     }
 
-    /**
-     * Tells the radio watchdog whether AirDrop must stay on 5 GHz even when idle. Only the "turn Wi-Fi off"
-     * policy wants that; the others wait on 2.4 GHz so Wi-Fi is not slowed. policy-yield is the marker that
-     * used to keep "Wi-Fi yields" on 5 GHz all the time; it is removed so an older watchdog cannot act on it.
-     */
-    fun syncChannelMarker(stay5Ghz: Boolean) {
-        val marker = "/data/adb/owly/policy-5ghz"
-        suDetached(
-            "[ -d /data/adb/owly ] || exit 0; rm -f /data/adb/owly/policy-yield; " +
-                if (stay5Ghz) "[ -f $marker ] || touch $marker" else "rm -f $marker",
-        )
-    }
-
-    /** Pins the AirDrop channel to 6 or 149 for the watchdog, or (null) leaves the choice to it. */
-    fun syncChannelPin(pin: String?) {
-        val f = "/data/adb/owly/channel-pin"
-        suDetached(
-            "[ -d /data/adb/owly ] || exit 0; " +
-                if (pin == "6" || pin == "149") "[ \"\$(cat $f 2>/dev/null)\" = $pin ] || echo $pin > $f" else "rm -f $f",
-        )
+    /** Older watchdogs read these flags even when the app has switched to automatic selection. */
+    fun clearLegacyChannelOverrides() {
+        suDetached("cd /data/adb/owly && rm -f policy-yield policy-5ghz channel-pin")
     }
 
     private fun suDetached(cmd: String) {

@@ -2,6 +2,7 @@
 from pathlib import Path
 import subprocess
 from zipfile import ZipFile
+from measure import download_mbps
 
 root = Path(__file__).resolve().parents[1]
 radio = root / "app/src/main/radio"
@@ -9,7 +10,7 @@ for path in radio.glob("*.sh"):
     subprocess.run(["sh", "-n", path], check=True)
 with ZipFile(radio.parent / "assets/radio-mt6991.zip") as archive:
     assert archive.testzip() is None
-    for name in ("bin/owly-watch.sh", "bin/speed-watch.sh", "bin/stack.sh", "bin/remove.sh", "service.sh"):
+    for name in ("bin/channel.sh", "bin/owly-watch.sh", "bin/speed-watch.sh", "bin/stack.sh", "bin/remove.sh", "service.sh"):
         assert archive.read(name) == (radio / Path(name).name).read_bytes(), name
     from struct import unpack_from
     mov = lambda reg, ch: (0x52800000 | reg | (ch << 5)).to_bytes(4, "little")
@@ -65,35 +66,76 @@ t=111; judge 280000; test "$idx:$trial" = 2:
 """, text=True, check=True)
 print("Low-rate recovery, idle and backoff checks passed")
 
-# The pinned mode must stay on 149 during discovery, the Wi-Fi pause and restoration.
+# Exercise the real selection and switching code against simulated links.
 from tempfile import TemporaryDirectory
 watch = (radio / "owly-watch.sh").read_text()
-policy = watch[watch.index("PROFILE_6="):watch.index("# Leave the cgroups")]
-with ZipFile(radio.parent / "assets/radio-mt6991.zip") as archive:
-    assert {n.split("/")[1] for n in archive.namelist() if n.startswith("profiles/")} == {"6"}
+policy = (radio / "channel.sh").read_text()
+assert "svc wifi disable" not in watch
+assert 'bin/channel.sh' in watch and 'bin/channel.sh' in (radio / "stack.sh").read_text()
+guard = watch[watch.index("airdrop_connection_open()"):watch.index("light_rebuild()")]
+guard = guard.replace("/proc/net/", "./")
+switch = watch[watch.index("    channel=$(preferred_channel)"):watch.index("    if ! wanted; then", watch.index("    channel=$(preferred_channel)"))]
 with TemporaryDirectory() as folder:
     subprocess.run(["sh", "-eu"], cwd=folder, check=True, input="""
 MODDIR=$PWD
-STATE=$PWD
-S=$PWD
 mkdir -p profiles/6
-touch profiles/6/owly coex-on
+touch profiles/6/owly
 chmod +x profiles/6/owly
-""" + policy + r"""
-iw() { echo "   freq: 5240.0"; }
-test "$(preferred_channel)" = 6
+""" + policy + guard + """
+iw() { echo "   freq: $freq"; }
+settings() { echo "$enabled"; }
+enabled=1
+cmd() { echo "WifiInfo: Frequency: ${fallback:-0} MHz"; }
+freq=""; fallback=2412; test "$(preferred_channel)" = 149
+fallback=5240; test "$(preferred_channel)" = 6
+fallback=""
 echo 149 >channel-pin
-test "$(preferred_channel)" = 149
-rm coex-on
-test "$(preferred_channel)" = 149
-touch coex-on
-test "$(preferred_channel)" = 149
-echo retired >channel-pin
-test "$(preferred_channel)" = 149
+for freq in 5180 5240.0 5500 5805 ""; do test "$(preferred_channel)" = 6; done
 echo 6 >channel-pin
-test "$(preferred_channel)" = 6
+for freq in 2412 2437 2462 5745 5955; do test "$(preferred_channel)" = 149; done
+freq=""; enabled=0; test "$(preferred_channel)" = 149
+enabled=1; freq=5240; CH=149; MARK=mark
+ss() { return 1; }
+stop_owly() { echo stopped >>stops; }
+log() { :; }
+poll() {
+""" + switch + """
+}
+touch tcp tcp6
+poll; test "$CH" = 149
+echo "1: ABC:2242 DEF:FFFF 01" >tcp6
+poll; test "$CH" = 149
+echo "1: ABC:AAAA DEF:2243 01" >tcp6
+poll; test "$CH" = 149
+echo "1: ABC:2242 DEF:FFFF 0A" >tcp6
+poll; test "$CH" = 6
+freq=2412; poll; test "$CH" = 6
+ss() { echo "ESTAB 0 0 [addr%awdl0]:443 [peer]:500"; }
+poll; test "$CH" = 6
+ss() { echo "ESTAB 0 0 [addr]:443 [peer]:500"; }
+poll; test "$CH" = 149
+test "$(wc -l <stops)" = 2
+freq=5240; rm profiles/6/owly; test "$(preferred_channel)" = 149
 """, text=True)
-print("Passed fixed channel, pause, restoration and retired preference checks")
+print("Passed automatic channel selection, migration, debounce and transfer guards")
+
+receive = speed[speed.index("start_receive()"):speed.index("# One finished measurement window at the current rate")]
+track = speed[speed.index("track_receive()"):speed.index("while :; do", speed.index("track_receive()"))]
+limits = "\n".join(line for line in speed.splitlines() if line.startswith(("RX_MIN=", "RECV_TOP=", "SETTLE=", "REMEMBER=")))
+subprocess.run(["sh", "-eu"], check=True, input=limits + "\n" + receive + track + """
+note() { :; }
+chan=6; t=1000; tx_rate=500; rx_rate=12500; recv_until=0
+track_receive; test "$recv_until" = 0
+rx_rate=0; track_receive
+rx_rate=12500; track_receive; test "$recv_until" = 0
+t=1001; track_receive; test "$recv_until" = 1006
+start_receive; judge_receive 12500; test "$ridx" = 1
+judge_receive 12000; test "$ridx" = 0
+end_receive; chan=149; start_receive; test -z "$rdone"
+judge_receive 12500; judge_receive 30000; test "$ridx" = 1
+end_receive; chan=6; start_receive; test "$ridx" = 0
+""", text=True)
+print("Passed 0.1 Mbps AWDL receive, ACK rollback and channel isolation")
 
 # Replay the opt-in and refusal paths with no network device or vendor command.
 with TemporaryDirectory() as folder:
@@ -140,6 +182,9 @@ t=25; marker_fresh=""; sample_coexistence
 t=30; marker_fresh=1; sample_coexistence
 test "$(wc -l <samples)" -eq 1
 """, text=True)
+assert download_mbps("6000000000", "6000062500", 5) == 0.1
+assert download_mbps("6000000000", "10", 5) == "NA"
+assert download_mbps("NA", "10", 5) == "NA"
 print("Passed concurrent counter, reset and transfer boundary checks")
 
 assert "set power_save" not in speed and "station_awake" not in speed

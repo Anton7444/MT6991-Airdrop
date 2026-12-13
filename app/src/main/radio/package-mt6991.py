@@ -159,8 +159,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.31-mt6991",
-        "versionCode=131",
+        "version=1.0.32-mt6991",
+        "versionCode=132",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -220,7 +220,7 @@ def main() -> None:
             for entry in old.infolist():
                 if entry.filename.startswith("profiles/"):
                     continue
-                if entry.filename == "bin/remove.sh":
+                if entry.filename in {"bin/remove.sh", "bin/channel.sh"}:
                     continue
                 data = old.read(entry)
                 if entry.filename == "owly":
@@ -239,9 +239,10 @@ def main() -> None:
                 elif entry.filename.endswith((".sh", ".toml")):
                     data = strip_hash_comments(data)
                 new.writestr(copy(entry), data)
-            remove = ZipInfo("bin/remove.sh")
-            remove.external_attr = 0o755 << 16
-            new.writestr(remove, (source / "remove.sh").read_bytes(), compress_type=ZIP_DEFLATED)
+            for script in ("remove.sh", "channel.sh"):
+                info = ZipInfo("bin/" + script)
+                info.external_attr = 0o755 << 16
+                new.writestr(info, (source / script).read_bytes(), compress_type=ZIP_DEFLATED)
             for channel in PROFILE_CHANNELS:
                 new.writestr(ZipInfo(f"profiles/{channel}/owly"), channel_daemon(daemon, channel), compress_type=ZIP_DEFLATED)
                 new.writestr(ZipInfo(f"profiles/{channel}/owly_coex.ko"), old.read("owly_coex.ko"), compress_type=ZIP_DEFLATED)

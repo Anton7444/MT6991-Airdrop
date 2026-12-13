@@ -84,8 +84,7 @@
     <string name="err_unpack">服务安装失败。%1$s</string>
 
     <string name="coex_unavailable">当前无线电驱动无法启用 Wi-Fi 共存。</string>
-    <string name="coex_radio_offline">请启动无线电服务以更改此设置。</string>
-    <string name="coex_request_failed">无线电服务未收到更改。请等待服务重新连接后再试。</string>
+    <string name="coex_request_failed">无法启用 Wi-Fi 共存。</string>
     <string name="lang_title">语言</string>
     <string name="lang_body">默认跟随系统。</string>
     <string name="lang_system">跟随系统</string>
@@ -194,15 +193,8 @@
     <string name="id_everyone">接收范围为所有人</string>
     <string name="id_filter_notice">此功能比对联系信息，未验证 Apple 签名。过滤未运行时，任何人都能发送请求。接受前请确认对方身份。</string>
 
-    <string name="wifi_title">Wi-Fi 与 AirDrop</string>
-    <string name="wifi_body">AirDrop 与 Wi-Fi 并行，不会拖慢 Wi-Fi。</string>
-    <string name="channel_title">AirDrop 信道</string>
-    <string name="channel_auto">自动</string>
-    <string name="channel_auto_sub">自动选择不影响 Wi-Fi 的信道。</string>
-    <string name="channel_6">2.4 GHz (6)</string>
-    <string name="channel_6_sub">较慢（约 4 MB/s）。</string>
-    <string name="channel_149">5 GHz (149)</string>
-    <string name="channel_149_sub">最快，但 Wi-Fi 在其他 5 GHz 信道时会被拖慢。</string>
+    <string name="wifi_title">Wi-Fi 与 AirDrop · 自动选频</string>
+    <string name="wifi_body">AirDrop 会根据 Wi-Fi 连接自动选择信道。</string>
     <string name="name_title">AirDrop 名称</string>
     <string name="name_body">其他人看到的名称：“%1$s”。</string>
     <string name="name_field">对端看到的名字</string>
@@ -217,21 +209,9 @@
     <string name="save_folder_internal_only">请选择内部存储中的文件夹。</string>
     <string name="auto_open_title">自动打开接收的文件</string>
     <string name="auto_open_sub">文件一收到就打开。</string>
-    <string name="fast_send_title">发送时加速</string>
-    <string name="fast_send_sub">AirDrop 在 2.4 GHz 待命时，100 MB 以上的发送会切到 5 GHz 全速，期间 Wi-Fi 暂停。正在下载时不切换。</string>
-    <string name="fast_send_auto_only">请选择“自动”或“5 GHz (149)”。</string>
-    <string name="wide_send_title">尝试 80 MHz 发送</string>
-    <string name="wide_send_sub">需要无线服务 1.0.28。仅在频道 149 上传时尝试加宽。如果传输卡住或上网变慢，请关闭。</string>
-    <string name="wifi_priority_title">手动限制发送速度</string>
-    <string name="wifi_priority_sub">默认关闭。在不同 5 GHz 频道时，限制发给“所有人”的单个大文件串流速度。无法保证上网带宽。</string>
-    <string name="pause_wifi_title">发送大文件时暂停 Wi-Fi</string>
-    <string name="pause_wifi_sub">发送 100 MB 以上的文件时，AirDrop 保持在 149。如果其他 5 GHz 信道的 Wi-Fi 流量低，会请求暂停 Wi-Fi，期间可能无法上网。</string>
+    <string name="wifi_conflict">Wi-Fi 与 AirDrop 正在使用同一频段的不同信道，下载可能变慢。</string>
     <string name="wifi_none">Wi-Fi：未连接</string>
     <string name="wifi_on_band">Wi-Fi：%1$s GHz 信道 %2$d</string>
     <string name="airdrop_on_channel">AirDrop：信道 %1$d（%2$s GHz）</string>
     <string name="airdrop_not_running">AirDrop：未运行</string>
-    <string name="advice_full">AirDrop 全速运行，Wi-Fi 不受影响。</string>
-    <string name="advice_shared">AirDrop 在 2.4 GHz 待命（约 4 MB/s），让 Wi-Fi 保持速度。想全速又不拖慢 Wi-Fi：把路由器 5 GHz 设为信道 149，或让这台改连 2.4 GHz Wi-Fi。</string>
-    <string name="advice_149_slows">Wi-Fi 在其他 5 GHz 信道，AirDrop 固定 149 会大幅拖慢 Wi-Fi。</string>
-    <string name="advice_pinned_6">AirDrop 固定在 2.4 GHz（约 4 MB/s）。</string>
 </resources>

@@ -84,8 +84,7 @@
     <string name="err_unpack">Service installation failed. %1$s</string>
 
     <string name="coex_unavailable">Wi-Fi coexistence is unavailable with the current radio stack.</string>
-    <string name="coex_radio_offline">Start the radio to change this setting.</string>
-    <string name="coex_request_failed">The radio did not receive the change. Try again after it reconnects.</string>
+    <string name="coex_request_failed">Could not enable Wi-Fi coexistence.</string>
     <string name="lang_title">Language</string>
     <string name="lang_body">Follows the system by default.</string>
     <string name="lang_system">System default</string>
@@ -194,15 +193,8 @@
     <string name="id_everyone">Receiving from everyone</string>
     <string name="id_filter_notice">This filter matches shared contact details without verifying Apple signatures. When inactive, anyone can send a request. Confirm the sender before accepting.</string>
 
-    <string name="wifi_title">Wi-Fi &amp; AirDrop</string>
-    <string name="wifi_body">AirDrop runs beside Wi-Fi without slowing it.</string>
-    <string name="channel_title">AirDrop channel</string>
-    <string name="channel_auto">Auto</string>
-    <string name="channel_auto_sub">Picks the channel that leaves Wi-Fi alone.</string>
-    <string name="channel_6">2.4 GHz (6)</string>
-    <string name="channel_6_sub">Slower (about 4 MB/s).</string>
-    <string name="channel_149">5 GHz (149)</string>
-    <string name="channel_149_sub">Fastest, but slows Wi-Fi on another 5 GHz channel.</string>
+    <string name="wifi_title">Wi-Fi &amp; AirDrop · Auto</string>
+    <string name="wifi_body">AirDrop chooses its channel based on your Wi-Fi connection.</string>
     <string name="name_title">AirDrop name</string>
     <string name="name_body">Others see this device as “%1$s”.</string>
     <string name="name_field">Name shown to others</string>
@@ -217,21 +209,9 @@
     <string name="save_folder_internal_only">Choose a folder in internal storage.</string>
     <string name="auto_open_title">Open received files</string>
     <string name="auto_open_sub">Show a file as soon as it arrives.</string>
-    <string name="fast_send_title">Faster sends</string>
-    <string name="fast_send_sub">When AirDrop waits on 2.4 GHz, sends of 100 MB or more move to 5 GHz at full speed and Wi-Fi pauses meanwhile. Skipped while something is downloading.</string>
-    <string name="fast_send_auto_only">Available on Auto or 5 GHz (149).</string>
-    <string name="wide_send_title">Try 80 MHz uploads</string>
-    <string name="wide_send_sub">Radio 1.0.28 required. Uses channel 149 only during uploads. Turn off if transfers stall or Wi-Fi slows.</string>
-    <string name="wifi_priority_title">Manual upload limit</string>
-    <string name="wifi_priority_sub">Off by default. Caps large single-file public streams on conflicting 5 GHz channels. Does not reserve Wi-Fi airtime.</string>
-    <string name="pause_wifi_title">Pause Wi-Fi for large sends</string>
-    <string name="pause_wifi_sub">For files of 100 MB or more, keep AirDrop on 149 and request a temporary Wi-Fi pause if another 5 GHz channel is idle. Internet access may stop during the transfer.</string>
+    <string name="wifi_conflict">Wi-Fi and AirDrop are using different channels on the same band. Downloads may slow down.</string>
     <string name="wifi_none">Wi-Fi: not connected</string>
     <string name="wifi_on_band">Wi-Fi: %1$s GHz ch %2$d</string>
     <string name="airdrop_on_channel">AirDrop: ch %1$d (%2$s GHz)</string>
     <string name="airdrop_not_running">AirDrop: not running</string>
-    <string name="advice_full">AirDrop runs at full speed and Wi-Fi is unaffected.</string>
-    <string name="advice_shared">AirDrop waits on 2.4 GHz (about 4 MB/s) so Wi-Fi keeps its speed. For full speed without slowing Wi-Fi, set the router\'s 5 GHz to channel 149, or connect this device to 2.4 GHz Wi-Fi.</string>
-    <string name="advice_149_slows">Wi-Fi is on another 5 GHz channel: with AirDrop pinned to 149 Wi-Fi slows down a lot.</string>
-    <string name="advice_pinned_6">AirDrop is pinned to 2.4 GHz (about 4 MB/s).</string>
 </resources>

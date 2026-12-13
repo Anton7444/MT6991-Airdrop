@@ -22,16 +22,10 @@ object WifiBand {
         else -> Band.None
     }
 
-    /** What AirDrop can do beside this Wi-Fi with the channel left on Auto. */
-    enum class Fit {
-        /** No Wi-Fi, Wi-Fi on 2.4 GHz or on 149: AirDrop runs on 149 at full speed, Wi-Fi unaffected. */
-        Full,
-        /** Wi-Fi on another 5 GHz channel: AirDrop waits on 6 so Wi-Fi keeps its speed. */
-        Shared,
+    /** A different primary channel on the same band requires time-sharing the radio. */
+    fun conflicts(mhz: Int, airdropChannel: Int): Boolean = when (airdropChannel) {
+        6 -> bandOf(mhz) == Band.G24 && mhz != 2437
+        149 -> bandOf(mhz) == Band.G5 && mhz != 5745
+        else -> false
     }
-
-    fun paceUpload(mhz: Int, priority: Boolean, pinned149: Boolean, pause: Boolean) =
-        priority && pinned149 && !pause && fit(mhz) == Fit.Shared
-
-    fun fit(mhz: Int): Fit = if (bandOf(mhz) == Band.G5 && mhz != 5745) Fit.Shared else Fit.Full
 }

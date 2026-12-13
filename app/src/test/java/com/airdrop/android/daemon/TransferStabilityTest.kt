@@ -22,34 +22,6 @@ class TransferStabilityTest {
         assertTrue(cards.blocked("b"))
     }
 
-    @Test fun wifiPriorityOnlyOnConflictingPinnedChannels() {
-        assertTrue(WifiBand.paceUpload(5240, true, true, false))
-        for (mhz in listOf(0, 2417, 5745, 6055)) assertFalse(WifiBand.paceUpload(mhz, true, true, false))
-        assertFalse(WifiBand.paceUpload(5240, false, true, false))
-        assertFalse(WifiBand.paceUpload(5240, true, false, false))
-        assertFalse(WifiBand.paceUpload(5240, true, true, true))
-    }
-
-    @Test fun retiredChannelsStayOnFiveGhz() {
-        assertEquals(Hub.Channel.Ch149, Hub.Channel.stored("retired"))
-        assertEquals(Hub.Channel.Auto, Hub.Channel.stored(null))
-        for (channel in Hub.Channel.entries) assertEquals(channel, Hub.Channel.stored(channel.name))
-    }
-
-    @Test fun pinnedPauseIsOptInAndOnlyForLargeConflictingSends() {
-        assertFalse(SendWifi.of(false, false).eligible(1_940_000_000L, 5240))
-        val pause = SendWifi.of(false, true)
-        assertTrue(pause.eligible(1_940_000_000L, 5240))
-        assertTrue(pause.eligible(100_000_000L, 5240))
-        for (mhz in listOf(0, 2417, 5745, 5955)) assertFalse(pause.eligible(1_940_000_000L, mhz))
-        for (size in listOf(-1L, 0L, 99_999_999L)) assertFalse(pause.eligible(size, 5240))
-        assertTrue(pause.ready(false, 500L))
-        val auto = SendWifi.of(true, false)
-        assertTrue(auto.eligible(-1, 5240))
-        assertFalse(auto.ready(false, 500L))
-        assertTrue(auto.ready(true, 500L))
-    }
-
     @Test fun panelKeepsDisplayNameWhenPrivateLinkDisappears() {
         val name = "utf-8''木上小台龙 報全年齡.png"
         val staged = "/data/user/0/com.coloros.oshare/cache/owly-send/id/$name"

@@ -18,7 +18,6 @@ import com.airdrop.android.daemon.Outgoing
 import com.airdrop.android.daemon.SendState
 import com.airdrop.android.daemon.SendNames
 import com.airdrop.android.daemon.Watchdog
-import com.airdrop.android.daemon.SendWifi
 import com.airdrop.android.daemon.Ipc
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.query.FindMethod
@@ -51,9 +50,6 @@ object Island {
     private class SendTrack(val task: String, var lastPct: Int = -1)
     private val sendTracks = ConcurrentHashMap<String, SendTrack>()
     private val peerNames = ConcurrentHashMap<String, String>()
-    /** When each peer last showed up in the daemon's list, so a send after the switch waits for its target. */
-    private val peerSeenAt = ConcurrentHashMap<String, Long>()
-
     private val cards = CardSends()
     internal fun beginSend(mac: String) = cards.begin(mac)
     internal fun cancelledSend(mac: String) = cards.blocked(mac)
@@ -61,12 +57,6 @@ object Island {
     @Synchronized private fun onSendEvent(o: Outgoing, fromApp: Boolean) {
         if (o.active && !cards.progress(o.mac, fromApp)) return
         if (!o.active) cards.finish(o.mac)
-        if (o.active) {
-            activeTransfers.add(o.mac)
-            activeSeen = true
-        } else {
-            activeTransfers.remove(o.mac)
-        }
         val c = sendCard ?: return
         val track = sendTracks[o.mac]
         when {
@@ -93,31 +83,6 @@ object Island {
         }
     }
 
-    @Volatile private var wifiPolicy = SendWifi.Keep
-    private val activeTransfers = ConcurrentHashMap.newKeySet<String>()
-    @Volatile private var coexWantedNow = false
-    @Volatile private var yielded = false
-    @Volatile private var restoreAt = 0L
-    @Volatile private var statusAt = 0L
-    @Volatile private var activeSeen = false
-    @Volatile var flipping = false
-        private set
-    @Volatile private var dispatchedAt = 0L
-    @Volatile private var sawDownSince = 0L
-
-    @Suppress("DEPRECATION")
-    private fun wifiMhz(): Int = runCatching {
-        app.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo?.frequency ?: 0
-    }.getOrDefault(0)
-
-    private fun setYield(auto: Boolean, pinned: Boolean) {
-        wifiPolicy = SendWifi.of(auto, pinned)
-        runCatching {
-            app.getSharedPreferences("airdrop_bridge", Context.MODE_PRIVATE).edit()
-                .putBoolean("yield", auto).putBoolean("pause_pinned", pinned).apply()
-        }
-    }
-
     private val streamBoxes = ConcurrentHashMap<String, File>()
 
     internal fun streamFile(mac: String, paths: List<String>, urls: List<String>, size: Long, fromApp: Boolean): Boolean {
@@ -127,26 +92,20 @@ object Island {
             ?.takeIf { com.airdrop.android.daemon.daemonReadsInPlace(it) }
         if (fromApp) streamBoxes[mac] = requireNotNull(File(paths.single()).parentFile)
         relay(org.json.JSONObject().put("ev", "stream_send").put("mac", mac)
-            .put("path", source).put("size", size).put("wifi_mhz", wifiMhz())
+            .put("path", source).put("size", size)
             .put("paths", org.json.JSONArray(paths)).put("from_app", fromApp).toString())
         return true
     }
 
     fun dispatchSend(
-        mac: String, paths: List<String>, urls: List<String>, allowYield: Boolean = true, totalBytes: Long = -1L,
+        mac: String, paths: List<String>, urls: List<String>, totalBytes: Long = -1L,
         asked: Long = System.currentTimeMillis(),
         onUnreachable: () -> Unit,
     ) {
-        if (allowYield) stepAsideIfWorth(totalBytes, mac) { (cancelledAt[mac] ?: 0L) >= asked }
-        // Cancelled while Wi-Fi was stepping aside: the daemon never had the send, so its cancel did nothing.
-        if ((cancelledAt[mac] ?: 0L) >= asked) {
-            module.log(android.util.Log.INFO, Module.TAG, "send cancelled while switching; not sending", null)
-            abandonStepAside()
-            return
-        }
+        // Cancellation can arrive while files are being staged.
+        if ((cancelledAt[mac] ?: 0L) >= asked) return
         if (streamFile(mac, paths, urls, totalBytes, fromApp = true)) return
         client.send(Cmd.send(mac, paths, urls), ttlMs = 10_000L) {
-            abandonStepAside()
             onUnreachable()
         }
     }
@@ -154,25 +113,11 @@ object Island {
     /** Copies still running for a send from the app, so a cancel stops them instead of waiting them out. */
     private val preparing = ConcurrentHashMap<String, com.airdrop.android.daemon.SendPreparation>()
 
-    /** When the app last cancelled a send to each peer, so a send held up by the switch is not sent after it. */
     private val cancelledAt = ConcurrentHashMap<String, Long>()
-
-    /**
-     * A switch made for a send that will not happen (cancelled, or failed): put coexistence back now instead
-     * of after the 90 s fallback, unless another transfer is using the 5 GHz channel.
-     */
-    @Volatile private var discoveringForSwitch = false
-
-    /** Stops the discovery a fast send turned on, unless the app or the share panel still wants it. */
-    private fun endSwitchDiscovery() {
-        if (!discoveringForSwitch) return
-        discoveringForSwitch = false
-        stopDiscoveryIfIdle()
-    }
 
     // A closing share sheet must not stop discovery while a send is waiting for the phone.
     private val keepingAwake = ConcurrentHashMap<String, Runnable>()
-    private val sendNeedsDiscovery get() = discoveringForSwitch || keepingAwake.isNotEmpty()
+    private val sendNeedsDiscovery get() = keepingAwake.isNotEmpty()
 
     private fun stopDiscoveryIfIdle() {
         if (!appWantsDiscovery && !SharePanel.isScanning) client.send(Cmd.discover(false), ttlMs = 0)
@@ -215,139 +160,10 @@ object Island {
 
     private const val KEEP_AWAKE_EVERY_MS = 4_000L
 
-    fun abandonStepAside() {
-        if (!yielded || activeTransfers.isNotEmpty() || live.isNotEmpty()) return
-        yielded = false
-        endSwitchDiscovery()
-        module.log(android.util.Log.INFO, Module.TAG, "no send after the switch; Wi-Fi coexistence back on", null)
-        client.send(Cmd.setCoex(true), ttlMs = 10_000L)
-    }
-
-    /** The app's sends and the share panel's run on different threads; one switch at a time. */
-    private val stepAsideLock = Any()
-
-    fun stepAsideIfWorth(totalBytes: Long, mac: String? = null, cancelled: () -> Boolean = { false }) = synchronized(stepAsideLock) {
-        stepAside(totalBytes, mac, cancelled)
-    }
-
-    private fun stepAside(totalBytes: Long, mac: String?, cancelled: () -> Boolean) {
-        val policy = wifiPolicy
-        if (policy == SendWifi.Keep || !coexWantedNow || yielded || !policy.eligible(totalBytes, wifiMhz())) return
-        val pinned = policy == SendWifi.Pause
-        val mb = if (totalBytes >= 0) "${totalBytes / 1_000_000} MB" else "size unknown"
-        val rate = wifiTrafficRate()
-        if (cancelled() || policy != wifiPolicy || !coexWantedNow || !policy.eligible(totalBytes, wifiMhz())) return
-        if (pinned && (rate < 0 || activeTransfers.isNotEmpty() || live.isNotEmpty() || nativeReceiving())) return
-        if (rate >= BUSY_WIFI_BYTES_PER_S) {
-            module.log(android.util.Log.INFO, Module.TAG, "send of $mb keeps Wi-Fi active: Wi-Fi is in use (${rate / 1000} KB/s)", null)
-            return
-        }
-        try {
-            module.log(android.util.Log.INFO, Module.TAG, "Wi-Fi steps aside for this send ($mb)", null)
-            // The session restarts on another channel and the iPhone drops us; without a BLE wake it does not
-            // look for us again (1.0.29: never seen again in 53 s). Have the app advertise through the switch.
-            if (mac != null) askAppToWake(mac)
-            yielded = true
-            flipping = true
-            activeSeen = false
-            val t0 = System.currentTimeMillis()
-            dispatchedAt = t0
-            restoreAt = 0L
-            nativeHandler.postDelayed({
-                if (yielded && dispatchedAt == t0) maybeRestoreCoex()
-            }, 91_000L)
-            sawDownSince = 0L
-            client.send(Cmd.setCoex(false), ttlMs = if (pinned) 0 else 10_000L)
-            val timeout = if (pinned) 5_000L else 45_000L
-            var switched = false
-            while (System.currentTimeMillis() - t0 < timeout) {
-                if (cancelled() || policy != wifiPolicy) {
-                    module.log(android.util.Log.INFO, Module.TAG, "send cancelled during the switch; Wi-Fi coexistence back on", null)
-                    yielded = false
-                    client.send(Cmd.setCoex(true), ttlMs = 10_000L)
-                    return
-                }
-                val waited = System.currentTimeMillis() - t0
-                if (statusAt > t0 && sessionOn == true && !coexWantedNow && policy.ready(sawDownSince >= t0, waited)) {
-                    switched = true
-                    break
-                }
-                client.send(Cmd.status(), ttlMs = 0)
-                try { Thread.sleep(500) } catch (_: InterruptedException) { break }
-            }
-            if (!switched) {
-                // The send still goes out, on whatever channel the session comes back on; Wi-Fi must not stay
-                // paused for a switch that did not happen.
-                module.log(android.util.Log.WARN, Module.TAG, "the switch to 5 GHz did not finish in ${System.currentTimeMillis() - t0} ms; sending without it", null)
-                yielded = false
-                client.send(Cmd.setCoex(true), ttlMs = 10_000L)
-                return
-            }
-            // No channel change on a pinned session. A fresh status acknowledged the pause.
-            if (pinned && sawDownSince < t0) return
-            // The restarted session has dropped every peer and forgotten that it was discovering. Discover again
-            // (that is what wakes the iPhone's AWDL on the new channel) and wait for the target to show up:
-            // sending before it is back fails with "timed out" when the connection to it gets no answer.
-            val up = System.currentTimeMillis()
-            discoveringForSwitch = true
-            client.send(Cmd.discover(true), ttlMs = 10_000L)
-            var back = mac == null
-            while (System.currentTimeMillis() - up < 20_000L) {
-                if (cancelled()) break
-                if (mac != null && (peerSeenAt[mac] ?: 0L) > up) { back = true; break }
-                if (mac == null && System.currentTimeMillis() - up >= 2_500L) break
-                try { Thread.sleep(250) } catch (_: InterruptedException) { break }
-            }
-            // A short settle so the peer's addresses are in place before the connection.
-            if (mac != null && back) try { Thread.sleep(500) } catch (_: InterruptedException) { }
-            module.log(
-                android.util.Log.INFO, Module.TAG,
-                "on 5 GHz after ${System.currentTimeMillis() - t0} ms" + if (mac != null) (if (back) "; peer is back" else "; peer not seen yet, sending anyway") else "",
-                null,
-            )
-        } finally { flipping = false }
-    }
-
-    /**
-     * Bytes per second moved over anything but mobile data, both directions, sampled over a second. Uploads,
-     * calls and games count as much as downloads: the pause would cut them all.
-     */
-    private fun wifiTrafficRate(): Long = runCatching {
-        fun total(): Long {
-            val rx = android.net.TrafficStats.getTotalRxBytes() - android.net.TrafficStats.getMobileRxBytes().coerceAtLeast(0)
-            val tx = android.net.TrafficStats.getTotalTxBytes() - android.net.TrafficStats.getMobileTxBytes().coerceAtLeast(0)
-            return rx + tx
-        }
-        val a = total()
-        Thread.sleep(1_000)
-        val b = total()
-        if (a < 0 || b < a) -1L else b - a
-    }.getOrDefault(-1L)
-
-    private const val BUSY_WIFI_BYTES_PER_S = 250_000L
-
-    private fun maybeRestoreCoex() {
-        if (!yielded) return
-        if (activeTransfers.isNotEmpty() || live.isNotEmpty()) return
-        if (!activeSeen && System.currentTimeMillis() - dispatchedAt < 90_000L) return
-        val at = System.currentTimeMillis()
-        restoreAt = at
-        android.os.Handler(worker.looper).postDelayed({
-            if (restoreAt == at && yielded && (activeSeen || System.currentTimeMillis() - dispatchedAt >= 90_000L) && activeTransfers.isEmpty() && live.isEmpty()) {
-                yielded = false
-                endSwitchDiscovery()
-                module.log(android.util.Log.INFO, Module.TAG, "transfer over; Wi-Fi coexistence back on", null)
-                client.send(Cmd.setCoex(true), ttlMs = 10_000L)
-            }
-        }, 3_000L)
-    }
-
     @Synchronized fun cancelSendCard(mac: String) {
         cards.cancel(mac)
         cancelledAt[mac] = System.currentTimeMillis()
         stopKeepingAwake(mac)
-        activeTransfers.remove(mac)
-        maybeRestoreCoex()
         val t = sendTracks.remove(mac) ?: return
         runCatching { sendCard?.cancelled(app, t.task) }
     }
@@ -370,10 +186,6 @@ object Island {
     fun install(m: Module, application: Application, loader: ClassLoader) {
         module = m; app = application
         WireProgress.init(application)
-        wifiPolicy = runCatching {
-            val prefs = app.getSharedPreferences("airdrop_bridge", Context.MODE_PRIVATE)
-            SendWifi.of(prefs.getBoolean("yield", false), prefs.getBoolean("pause_pinned", false))
-        }.getOrDefault(SendWifi.Keep)
         stamp()
         val bridge = openBridge(loader)
         try {
@@ -439,9 +251,6 @@ object Island {
     }
 
     private fun nativeSignal(finished: Boolean) {
-        // Pausing Wi-Fi for a fast send makes OShare log the same lifecycle lines as a receive of its own.
-        // Taken for one, they stopped discovery mid-switch and the iPhone never came back on the new channel.
-        if (!finished && (flipping || yielded)) return
         val at = SystemClock.elapsedRealtime()
         val wasActive = native.active(at)
         if (finished && !wasActive) return
@@ -464,7 +273,6 @@ object Island {
             keepingAwake.keys.toList().forEach(::stopKeepingAwake)
             coexActive = false
             sessionOn = null // the daemon restarts when the channel changes; wait for its new status
-            sawDownSince = System.currentTimeMillis()
             return
         }
         if (appWantsDiscovery && !nativeReceiving()) {
@@ -678,10 +486,7 @@ object Island {
                         stopKeepingAwake(it)
                         preparing.remove(it)?.cancel()
                         client.send(Cmd.cancel(it))
-                        // Sent but not yet reported: nothing else would put coexistence back before the fallback.
-                        abandonStepAside()
                     }
-                    "policy" -> setYield(i.getBooleanExtra("yield", false), i.getBooleanExtra("pause_pinned", false))
                     "send" -> handleSend(i)
                     "answer" -> {
                         val id = i.getLongExtra("id", -1)
@@ -1207,7 +1012,6 @@ object Island {
                     if (e.out.state == SendState.Asking) keepAwakeWhileAsking(e.out.mac)
                     else stopKeepingAwake(e.out.mac)
                     runCatching { onSendEvent(e.out, fromApp) }.onFailure { module.log(android.util.Log.WARN, Module.TAG, "send card update failed", it) }
-                    maybeRestoreCoex()
                     val nowLog = System.currentTimeMillis()
                     if (e.out.state != SendState.Sending || nowLog - lastOutgoingLog > 2_000L) {
                         lastOutgoingLog = nowLog
@@ -1215,8 +1019,7 @@ object Island {
                     }
                 }
                 is Event.Peers -> {
-                    val seen = System.currentTimeMillis()
-                    e.peers.forEach { peerNames[it.mac] = it.name; peerSeenAt[it.mac] = seen }
+                    e.peers.forEach { peerNames[it.mac] = it.name }
                     module.log(
                     android.util.Log.INFO,
                     Module.TAG,
@@ -1232,8 +1035,6 @@ object Island {
                         client.send(Cmd.discover(true), ttlMs = 0)
                     }
                     coexActive = e.coexWanted && e.coexActive
-                    coexWantedNow = e.coexWanted
-                    statusAt = System.currentTimeMillis()
                 }
                 else -> Unit
             }

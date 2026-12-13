@@ -77,6 +77,7 @@ RECV_TOP=2
 WINDOW=3            # seconds of traffic per measurement
 SETTLE=1            # seconds ignored after a rate change
 COLLAPSE=300000     # bytes/s: below this a send is considered collapsed
+RX_MIN=8000         # include sustained 0.1 Mbps receives (12,500 B/s)
 TRICKLE=20000       # bytes/s: above this something is trying to get through
 PROBE_GAP=15        # seconds before the first attempt at a faster rate
 PROBE_GAP_MAX=120
@@ -299,14 +300,14 @@ try_step() {
 
 start_receive() {
     # A verdict from a moment ago still holds; otherwise begin on the proven rate and probe once.
-    if [ $((t - rsaved_at)) -lt "$REMEMBER" ]; then ridx=$rsaved_idx; rdone=1; else ridx=0; rdone=""; fi
+    if [ "$chan" = "${rsaved_channel:-}" ] && [ $((t - rsaved_at)) -lt "$REMEMBER" ]; then ridx=$rsaved_idx; rdone=1; else ridx=0; rdone=""; fi
     rtrial=""; rwin_n=0; rwin_sum=0; rsettle=$SETTLE
 }
 
 end_receive() {
     [ -n "$rtrial" ] && ridx=$((ridx - 1))
     rtrial=""
-    rsaved_idx=$ridx; rsaved_at=$t
+    rsaved_idx=$ridx; rsaved_at=$t; rsaved_channel=$chan
 }
 
 # One finished measurement window of incoming data at the current acknowledgement rate.
@@ -320,7 +321,7 @@ judge_receive() {
             ridx=$((ridx - 1)); rdone=1
             rwin_n=0; rwin_sum=0; rsettle=$SETTLE
         fi
-    elif [ -z "$rdone" ] && [ "$ridx" -lt "$RECV_TOP" ] && [ "$g" -gt "$TRICKLE" ]; then
+    elif [ -z "$rdone" ] && [ "$ridx" -lt "$RECV_TOP" ] && [ "$g" -ge "$RX_MIN" ]; then
         rtrial=up; rref=$g; ridx=$((ridx + 1))
         rwin_n=0; rwin_sum=0; rsettle=$SETTLE
     fi
@@ -378,6 +379,19 @@ judge() {
     esac
 }
 
+# Require sustained traffic for small streams so isolated discovery bursts
+# cannot trigger an ACK rate trial. Keep fast transfers responsive.
+track_receive() {
+    if [ "$rx_rate" -ge "$RX_MIN" ] && [ "$rx_rate" -gt $((tx_rate * 3)) ]; then
+        if [ "$rx_rate" -gt 50000 ] || [ -n "${rx_candidate:-}" ]; then
+            recv_until=$((t + 5))
+        fi
+        rx_candidate=1
+    else
+        rx_candidate=""
+    fi
+}
+
 while :; do
     t=$(date +%s)
     tick=$((tick + 1))
@@ -422,7 +436,7 @@ while :; do
     esac
 
     sample_coexistence
-    if [ "$rx_rate" -gt 50000 ] && [ "$rx_rate" -gt $((tx_rate * 3)) ]; then recv_until=$((t + 5)); fi
+    track_receive
     if [ -n "$marker_fresh" ] || { [ "$tx_rate" -gt 100000 ] && [ "$t" -ge "$recv_until" ]; }; then
         send_until=$((t + 10))
     fi

@@ -84,7 +84,7 @@ trap finish EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$STAGE" || exit 1
 unzip -oq "$ZIP" -d "$STAGE" || exit 1
-[ -f "$STAGE/module.prop" ] && [ -f "$STAGE/service.sh" ] && [ -f "$STAGE/bin/stack.sh" ] && [ -f "$STAGE/owly" ] || exit 1
+[ -f "$STAGE/module.prop" ] && [ -f "$STAGE/service.sh" ] && [ -f "$STAGE/bin/stack.sh" ] && [ -f "$STAGE/bin/channel.sh" ] && [ -f "$STAGE/owly" ] || exit 1
 chmod 755 "$STAGE/owly" "$STAGE/service.sh" "$STAGE/bin/"* || exit 1
 chmod 755 "$STAGE/profiles/"*/owly 2>/dev/null
 sed -i "s/^country = .*/country = \"$COUNTRY\"/" "$STAGE/etc/radio.toml" || exit 1

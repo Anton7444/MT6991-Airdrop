@@ -721,13 +721,8 @@ fun InboxScreen(padding: PaddingValues) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(padding: PaddingValues) {
-    val connected by Hub.connected.collectAsStateWithLifecycle()
-    val status by Hub.status.collectAsStateWithLifecycle()
-    val coexRequestFailed by Hub.coexRequestFailed.collectAsStateWithLifecycle()
-
     Screen(stringResource(R.string.settings_title), padding) { inner ->
         Column(
             Modifier
@@ -746,7 +741,7 @@ fun SettingsScreen(padding: PaddingValues) {
 
             SaveFolderCard()
 
-            WifiCard(connected, status, coexRequestFailed)
+            WifiCard()
 
             UpdateCard()
             LanguageCard()
@@ -755,17 +750,14 @@ fun SettingsScreen(padding: PaddingValues) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WifiCard(connected: Boolean, status: Event.Status, coexRequestFailed: Boolean) {
-    val channel by Hub.channel.collectAsStateWithLifecycle()
+private fun WifiCard() {
+    val connected by Hub.connected.collectAsStateWithLifecycle()
+    val status by Hub.status.collectAsStateWithLifecycle()
+    val coexRequestFailed by Hub.coexRequestFailed.collectAsStateWithLifecycle()
     val radios by Hub.radios.collectAsStateWithLifecycle()
-    val wideSend by Hub.wideSend.collectAsStateWithLifecycle()
-    val uploadRate by Hub.uploadRate.collectAsStateWithLifecycle()
-    val wifiPriority by Hub.wifiPriority.collectAsStateWithLifecycle()
-    val fastSend by Hub.fastSend.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner, channel) {
+    LaunchedEffect(owner) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 Hub.refreshRadios()
@@ -784,102 +776,23 @@ private fun WifiCard(connected: Boolean, status: Event.Status, coexRequestFailed
         149 -> stringResource(R.string.airdrop_on_channel, 149, "5")
         else -> stringResource(R.string.airdrop_not_running)
     }
-    val shared = WifiBand.fit(radios.wifiMhz) == WifiBand.Fit.Shared
-    val advice = when {
-        !radios.known -> null
-        channel == Hub.Channel.Ch149 && shared -> stringResource(R.string.advice_149_slows)
-        channel == Hub.Channel.Ch6 -> stringResource(R.string.advice_pinned_6)
-        shared -> stringResource(R.string.advice_shared)
-        else -> stringResource(R.string.advice_full)
+    val warning = when {
+        connected && coexRequestFailed -> stringResource(R.string.coex_request_failed)
+        connected && (!status.coexAvailable || (status.coexWanted && !status.coexActive)) ->
+            status.coexReason.ifBlank { stringResource(R.string.coex_unavailable) }
+        WifiBand.conflicts(radios.wifiMhz, radios.airdropChannel) -> stringResource(R.string.wifi_conflict)
+        else -> null
     }
     SettingsCard(
         icon = Icons.Rounded.Wifi,
         accent = MaterialTheme.colorScheme.primaryContainer,
         onAccent = MaterialTheme.colorScheme.onPrimaryContainer,
         title = stringResource(R.string.wifi_title),
-        body = when {
-            coexRequestFailed -> stringResource(R.string.coex_request_failed)
-            connected && (!status.coexAvailable || (status.coexWanted && !status.coexActive)) ->
-                status.coexReason.ifBlank { stringResource(R.string.coex_unavailable) }
-            !radios.known -> stringResource(R.string.wifi_body)
-            else -> "$wifiText · $airdropText"
-        },
-        ok = connected && status.coexWanted && status.coexActive && channel != Hub.Channel.Ch149,
+        body = if (radios.known) "$wifiText · $airdropText" else stringResource(R.string.wifi_body),
+        ok = connected && status.coexWanted && status.coexActive && warning == null,
+        hasBody = warning != null,
     ) {
-        if (advice != null) {
-            Text(advice, style = MaterialTheme.typography.bodyMedium)
-        }
-        val modes = listOf(
-            Hub.Channel.Auto to (R.string.channel_auto to R.string.channel_auto_sub),
-            Hub.Channel.Ch6 to (R.string.channel_6 to R.string.channel_6_sub),
-            Hub.Channel.Ch149 to (R.string.channel_149 to R.string.channel_149_sub),
-        )
-        Text(
-            stringResource(R.string.channel_title),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            modes.forEach { (c, labels) ->
-                FilterChip(
-                    selected = channel == c,
-                    onClick = { Hub.setChannel(c) },
-                    label = { Text(stringResource(labels.first)) },
-                )
-            }
-        }
-        Text(
-            stringResource(modes.first { it.first == channel }.second.second),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(if (channel == Hub.Channel.Ch149) R.string.pause_wifi_title else R.string.fast_send_title), style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    stringResource(when (channel) {
-                        Hub.Channel.Auto -> R.string.fast_send_sub
-                        Hub.Channel.Ch149 -> R.string.pause_wifi_sub
-                        Hub.Channel.Ch6 -> R.string.fast_send_auto_only
-                    }),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(
-                checked = fastSend && channel != Hub.Channel.Ch6,
-                onCheckedChange = Hub::setFastSend,
-                enabled = channel != Hub.Channel.Ch6,
-            )
-        }
-        if (channel == Hub.Channel.Ch149 && RadioInstaller.isMt6991()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.wide_send_title), style = MaterialTheme.typography.bodyLarge)
-                    Text(stringResource(R.string.wide_send_sub), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = wideSend, onCheckedChange = Hub::setWideSend)
-            }
-        }
-        if (channel == Hub.Channel.Ch149 && !fastSend) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.wifi_priority_title), style = MaterialTheme.typography.bodyLarge)
-                    Text(stringResource(R.string.wifi_priority_sub), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = wifiPriority, onCheckedChange = Hub::setWifiPriority)
-            }
-            if (wifiPriority) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Hub.uploadRates.forEach { rate ->
-                        FilterChip(selected = rate == uploadRate, onClick = { Hub.setUploadRate(rate) },
-                            label = { Text("$rate MiB/s") })
-                    }
-                }
-            }
-        }
+        if (warning != null) Text(warning, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

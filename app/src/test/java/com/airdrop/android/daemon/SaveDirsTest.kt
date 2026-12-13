@@ -53,11 +53,18 @@ class WifiBandTest {
         assertEquals(0, WifiBand.channelOf(0))
     }
 
-    @Test fun fits() {
-        assertEquals(WifiBand.Fit.Full, WifiBand.fit(0))
-        assertEquals(WifiBand.Fit.Full, WifiBand.fit(2437))
-        assertEquals(WifiBand.Fit.Full, WifiBand.fit(5745))
-        assertEquals(WifiBand.Fit.Shared, WifiBand.fit(5180))
-        assertEquals(WifiBand.Fit.Shared, WifiBand.fit(5500))
+    @Test fun onlyDifferentChannelsOnTheSameBandConflict() {
+        for (mhz in listOf(5180, 5240, 5500, 5805)) {
+            assertEquals(true, WifiBand.conflicts(mhz, 149))
+            assertEquals(false, WifiBand.conflicts(mhz, 6))
+        }
+        for (mhz in listOf(2412, 2462)) {
+            assertEquals(true, WifiBand.conflicts(mhz, 6))
+            assertEquals(false, WifiBand.conflicts(mhz, 149))
+        }
+        for (mhz in listOf(0, 2437, 5745, 5955)) {
+            assertEquals(false, WifiBand.conflicts(mhz, 6))
+            assertEquals(false, WifiBand.conflicts(mhz, 149))
+        }
     }
 }

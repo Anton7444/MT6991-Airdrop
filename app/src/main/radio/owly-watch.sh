@@ -38,71 +38,7 @@ REFRESH_AT=480
 
 SESSION_GRACE_SKIPS=2
 
-PROFILE_6=$MODDIR/profiles/6/owly
-# Where a fast send left Wi-Fi: its 5 GHz frequency before it stepped aside.
-WIFI5_FILE=$STATE/wifi-5g
-STEP_BACK_FOR=90      # seconds after a fast send in which that is trusted
-step_back_until=0
-
-# Channel 149 (5 GHz) is fast but, beside Wi-Fi on another 5 GHz channel, makes
-# the chip switch channels and slows Wi-Fi to a crawl. Channel 6 (2.4 GHz) leaves
-# such Wi-Fi alone: the chip runs 2.4 and 5 GHz at once. AirDrop therefore never
-# takes Wi-Fi's band away from it:
-#   Wi-Fi on 149        -> 149 (one channel, nothing to switch)
-#   Wi-Fi on other 5GHz -> 6
-#   Wi-Fi on 2.4 GHz    -> 149 (other band, full speed)
-#   Wi-Fi off           -> 149
-# channel-pin (written by the app) overrides this with 6 or 149, for Macs whose
-# AWDL can only listen on one channel. An obsolete pin is removed. With the
-# "faster sends" option a send turns coexistence off for its duration, which
-# moves it to 149 and pauses Wi-Fi until the send is over.
-wifi_freq() { iw dev wlan0 link 2>/dev/null | awk '/^[[:space:]]*freq:/ { print int($2); exit }'; }
-preferred_channel() {
-    case "$(cat "$S/channel-pin" 2>/dev/null)" in
-        6) [ -x "$PROFILE_6" ] && { echo 6; return; } ;;
-        149) echo 149; return ;;
-        48) rm -f "$S/channel-pin" ;;
-        ?*) echo 149; return ;;
-    esac
-    [ -x "$PROFILE_6" ] || { echo 149; return; }
-    # Coexistence off: the app's "faster sends" option has Wi-Fi step aside for a
-    # send (the daemon pauses it), so the send takes 149 at full speed.
-    [ -f "$S/coex-on" ] || { echo 149; return; }
-    frequency=$(wifi_freq)
-    case "$frequency" in
-        5[0-8][0-9][0-9]) echo "$frequency" > "$WIFI5_FILE" 2>/dev/null ;;
-    esac
-    case "$frequency" in
-        5745) echo 149 ;;
-        5[0-8][0-9][0-9]) echo 6 ;;
-        2[0-9][0-9][0-9])
-            # Just after a fast send Wi-Fi is about to be moved back to 5 GHz: keep it free.
-            if step_back_due; then echo 6; else echo 149; fi ;;
-        "")
-            if [ "$(settings get global wifi_on 2>/dev/null)" = 1 ] && step_back_due; then
-                # Wi-Fi is rejoining after a fast send: free 5 GHz for it first,
-                # or it lands on 2.4 GHz and stays there.
-                echo 6
-            elif [ "$(settings get global wifi_on 2>/dev/null)" = 1 ]; then
-                # Between networks or scanning: stay put rather than restart twice.
-                echo "${CH:-149}"
-            else
-                echo 149
-            fi
-            ;;
-        *) echo 149 ;;
-    esac
-}
-
-# Right after a fast send, while Wi-Fi was on 5 GHz other than 149 before it.
-step_back_due() {
-    [ "$(date +%s)" -lt "$step_back_until" ] || return 1
-    case "$(cat "$WIFI5_FILE" 2>/dev/null)" in
-        5745|"") return 1 ;;
-        5[0-8][0-9][0-9]) return 0 ;;
-    esac
-    return 1
-}
+. "$MODDIR/bin/channel.sh"
 
 # Leave the cgroups of whatever started us. Started from the app's root shell the
 # watchdog and the daemon would otherwise be frozen, throttled (background CPU
@@ -246,24 +182,19 @@ KEEPER=$MODDIR/bin/osharekeep.sh
 # read whole; for a "last such line" answer reading it twice changes nothing.
 LOG_SEEN=0
 LAST_SESSION=""
-LAST_HOLD=""
 scan_log() {
     size=$(stat -c %s "$DAEMON_LOG" 2>/dev/null)
     case "$size" in ''|*[!0-9]*) size=0 ;; esac
     if [ "$size" -lt "$LOG_SEEN" ]; then
-        LOG_SEEN=0; LAST_SESSION=""; LAST_HOLD=""
+        LOG_SEEN=0; LAST_SESSION=""
     fi
     [ "$size" -gt "$LOG_SEEN" ] || return 0
     from=$((LOG_SEEN - 4096))
     [ "$from" -lt 0 ] && from=0
-    found=$(tail -c +$((from + 1)) "$DAEMON_LOG" 2>/dev/null |
-        grep -a -e 'session up as' -e 'session down' -e 'holding off: Wi-Fi was turned back on')
+    line=$(tail -c +$((from + 1)) "$DAEMON_LOG" 2>/dev/null |
+        grep -a -e 'session up as' -e 'session down' | tail -n 1)
     LOG_SEEN=$size
-    [ -n "$found" ] || return 0
-    line=$(printf '%s\n' "$found" | grep -a -e 'session up as' -e 'session down' | tail -n 1)
     [ -n "$line" ] && LAST_SESSION=$line
-    line=$(printf '%s\n' "$found" | grep -a -e 'session up as' -e 'holding off' | tail -n 1)
-    [ -n "$line" ] && LAST_HOLD=$line
     return 0
 }
 
@@ -345,9 +276,17 @@ stop_owly() {
     killed_hard=""
 }
 
+# Some Android builds lack ss or its state filter. Match established
+# connections on either end of the AirDrop ports (8770/8771) in that case.
 airdrop_connection_open() {
-    connections=$(ss -tn state established 2>/dev/null) || return 0
-    printf '%s\n' "$connections" | grep -qE '%awdl0|:877[01]([[:space:]]|$)'
+    if connections=$(ss -tn state established 2>/dev/null); then
+        printf '%s\n' "$connections" | grep -qE '%awdl0|:877[01]([[:space:]]|$)'
+        return
+    fi
+    # If the kernel also hides the tables, defer the switch.
+    busy=$(awk '$4 == "01" && ($2 ~ /:224[23]$/ || $3 ~ /:224[23]$/) { print 1; exit }' \
+        /proc/net/tcp6 /proc/net/tcp 2>/dev/null) || return 0
+    [ -n "$busy" ]
 }
 
 light_rebuild() {
@@ -360,99 +299,6 @@ light_rebuild() {
     tap=$(cat /sys/class/net/wondertap0/operstate 2>/dev/null)
     [ "$tap" = up ] || { log "  light rebuild: wondertap0 is $tap"; return 1; }
     [ "$(rx_nodrv)" = 0 ] || { log "  light rebuild: rx has no driver ($(rx_nodrv))"; return 1; }
-}
-
-# --- Giving 5 GHz back to Wi-Fi ----------------------------------------------
-# Wi-Fi that (re)connects while AirDrop holds 149 finds the chip's 5 GHz side
-# taken and joins the network on 2.4 GHz. The rule above then keeps AirDrop on
-# 149 ("Wi-Fi on 2.4 -> 149"), and with a strong signal Android never moves
-# Wi-Fi back, so it stays on slow 2.4 GHz for good. When the same network is
-# heard on 5 GHz with a good signal, free 5 GHz (AirDrop to 6) and reconnect
-# Wi-Fi once; it then picks 5 GHz and AirDrop settles beside it on 6.
-RECLAIM_MARK=$STATE/reclaiming
-RECLAIM_MIN_RSSI=-70
-RECLAIM_AFTER=20      # seconds on 2.4 GHz before acting (not mid-connect)
-reclaim_next=0
-reclaim_fails=0
-on24_since=""
-wifi_ssid() {
-    st=$(cmd wifi status 2>/dev/null)
-    ssid=$(printf '%s\n' "$st" | sed -n 's/.*connected to "\(.*\)".*/\1/p' | head -n 1)
-    [ -n "$ssid" ] || ssid=$(printf '%s\n' "$st" | sed -n 's/.*SSID: "\([^"]*\)".*/\1/p' | head -n 1)
-    printf '%s' "$ssid"
-}
-# The strongest 5 GHz signal of network $1 in the latest scan, or nothing.
-best_5g_rssi() {
-    cmd wifi list-scan-results 2>/dev/null | awk -v s="$1" '
-        $1 ~ /^[0-9a-fA-F:]+$/ && length($1) == 17 && index($0, s) {
-            f = $2; gsub(/[^0-9]/, "", f); r = $3; gsub(/[^-0-9]/, "", r)
-            if (f + 0 >= 5000 && f + 0 < 5900 && r != "" && (best == "" || r + 0 > best + 0)) best = r
-        }
-        END { if (best != "") print best }'
-}
-reclaim_due() {
-    case "$(wifi_freq)" in
-        2[0-9][0-9][0-9]) [ -n "$on24_since" ] || on24_since=$(now) ;;
-        *) on24_since=""; return 1 ;;
-    esac
-    after=$RECLAIM_AFTER
-    step_back_due && after=5   # just after a fast send: Wi-Fi was on 5 GHz a minute ago
-    [ $(( $(now) - on24_since )) -ge "$after" ] || return 1
-    [ "$(now)" -ge "$reclaim_next" ] || return 1
-    # A 149 pin asks for 5 GHz on purpose; a fast send has Wi-Fi paused on purpose.
-    [ "$(cat "$S/channel-pin" 2>/dev/null)" = 149 ] && return 1
-    [ -f "$S/coex-on" ] || return 1
-    [ -x "$PROFILE_6" ] || return 1
-    airdrop_connection_open && return 1
-    ssid=$(wifi_ssid)
-    rssi=""
-    [ -n "$ssid" ] && rssi=$(best_5g_rssi "$ssid")
-    if [ -z "$rssi" ] || [ "$rssi" -lt "$RECLAIM_MIN_RSSI" ] 2>/dev/null; then
-        reclaim_next=$(( $(now) + 120 ))   # look again later, without asking every poll
-        return 1
-    fi
-    RECLAIM_RSSI=$rssi
-    return 0
-}
-reclaim_5g() {
-    log "Wi-Fi is on 2.4 GHz but its network is on 5 GHz at ${RECLAIM_RSSI} dBm; freeing 5 GHz and reconnecting Wi-Fi"
-    stop_owly || { reclaim_next=$(( $(now) + 300 )); return 1; }
-    CH=6
-    # Stopping the daemon is not enough: its interfaces stay tuned to 149 and keep
-    # the chip's 5 GHz side, and Wi-Fi rejoins on 2.4 GHz again. Move them to 6 (or
-    # take them down) before Wi-Fi reconnects; the loop below rebuilds on 6.
-    clear_awdl
-    if [ -e /sys/class/net/wonder0 ]; then
-        iw dev wonder0 set channel 6 2>>"$LOG" || ip link set wonder0 down 2>>"$LOG"
-    fi
-    : > "$RECLAIM_MARK"
-    svc wifi disable 2>/dev/null
-    sleep 3
-    svc wifi enable 2>/dev/null
-    i=0; f=""
-    while [ "$i" -lt 30 ]; do
-        sleep 1
-        f=$(wifi_freq)
-        [ -n "$f" ] && break
-        i=$((i + 1))
-    done
-    rm -f "$RECLAIM_MARK"
-    case "$f" in
-        5[0-8][0-9][0-9])
-            log "Wi-Fi is back on 5 GHz ($f MHz)"
-            reclaim_fails=0; reclaim_next=$(( $(now) + 600 )) ;;
-        *)
-            # The router itself may steer this device to 2.4 GHz: back off rather than drop Wi-Fi hourly.
-            reclaim_fails=$((reclaim_fails + 1))
-            back=3600; [ "$reclaim_fails" -ge 2 ] && back=21600
-            log "Wi-Fi came back on ${f:-no network yet}; not trying again for $((back / 3600)) h"
-            reclaim_next=$(( $(now) + back )) ;;
-    esac
-    on24_since=""
-    CH=$(preferred_channel)
-    previous_channel=$CH
-    idle_start_at=0
-    rm -f "$MARK"
 }
 
 heavy_rebuild() {
@@ -473,17 +319,12 @@ clear_awdl() {
     fi
 }
 
-# Killed between turning Wi-Fi off and on again: turn it back on.
-if [ -f "$RECLAIM_MARK" ]; then
-    rm -f "$RECLAIM_MARK"
-    svc wifi enable 2>/dev/null
-fi
-
+# Keep coexistence enabled even on upgrades from a paused send.
+: > "$S/coex-on"
 CH=$(preferred_channel)
 for daemon_pid in $(pidof owly); do
     case "$(readlink "/proc/$daemon_pid/exe")" in
         */profiles/6/owly) CH=6 ;;
-        */profiles/48/owly) CH=48 ;;
         */owly) CH=149 ;;
     esac
 done
@@ -612,52 +453,6 @@ while true; do
         fi
         sleep "$POLL"
         continue
-    fi
-
-    coex=off
-    [ -f "$S/coex-on" ] && coex=on
-    # A change made during a transfer waits for it to end: restarting now would cut it off.
-    if [ "$coex" != "${last_coex:-}" ] && ! airdrop_connection_open; then
-        stepped_back=""
-        if [ "$coex" = on ] && [ "${last_coex:-}" = off ]; then
-            # A fast send is over and Wi-Fi is rejoining. Let it find 5 GHz free
-            # (AirDrop to 6 at once, before the poll that would see it on 2.4),
-            # and if it lands on 2.4 anyway, win 5 GHz back without the usual wait.
-            step_back_until=$(( $(now) + STEP_BACK_FOR ))
-            step_back_due && stepped_back=1
-        fi
-        last_coex=$coex
-        between_rounds=0
-        rm -f "$MARK"
-        newch=$(preferred_channel)
-        if [ "$newch" != "$CH" ] && stop_owly; then
-            CH=$newch
-            idle_start_at=0
-            last_rx=""
-            if [ -n "$stepped_back" ] && [ "$CH" = 6 ] && [ -e /sys/class/net/wonder0 ]; then
-                clear_awdl
-                iw dev wonder0 set channel 6 2>>"$LOG" || ip link set wonder0 down 2>>"$LOG"
-            fi
-            log "coexistence is $coex; AirDrop channel $CH"
-        fi
-        if [ -n "$stepped_back" ]; then
-            reclaim_next=0; reclaim_fails=0
-        fi
-    fi
-
-    if reclaim_due; then
-        reclaim_5g
-        sleep "$POLL"
-        continue
-    fi
-
-    if [ "$coex" = off ] && [ "$(settings get global wifi_on 2>/dev/null)" = 1 ] &&
-        pidof owly >/dev/null 2>&1; then
-        scan_log
-        last=$LAST_HOLD
-        case "$last" in
-            *'holding off'*) sleep "$POLL"; continue ;;
-        esac
     fi
 
     rx_delta=""

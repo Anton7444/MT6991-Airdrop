@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
@@ -207,7 +208,8 @@ object Hub {
         _moduleVersion.value = RadioInstaller.installedVersion()
         lsposedGrantTried = false
         refreshLsposed()
-        pushPolicy()
+        RadioInstaller.clearLegacyChannelOverrides()
+        resetLegacyPolicy()
         checkHealthNow()
     }
 
@@ -235,66 +237,6 @@ object Hub {
     private val _airdrop = MutableStateFlow(false)
     val airdrop: StateFlow<Boolean> = _airdrop
 
-    enum class Channel(val pin: String?) {
-        Auto(null), Ch6("6"), Ch149("149");
-
-        companion object {
-            // Preserve the band of retired experimental modes. Explicit Auto stays Auto.
-            fun stored(value: String?): Channel = when (value) {
-                null, "", "Ch48" -> Auto
-                else -> entries.firstOrNull { it.name == value } ?: Ch149
-            }
-        }
-    }
-
-    private fun fastSendKey(channel: Channel) =
-        if (channel == Channel.Ch149) "pause_wifi_on_149" else FAST_SEND_KEY
-
-    private val _channel = MutableStateFlow(Channel.Auto)
-    val channel: StateFlow<Channel> = _channel
-
-    fun setChannel(c: Channel) {
-        _fastSend.value = c != Channel.Ch6 && prefs.getBoolean(fastSendKey(c), false)
-        _channel.value = c
-        prefs.edit().putString(CHANNEL_KEY, c.name).apply()
-        DiagLog.i(TAG, "AirDrop channel set to $c")
-        pushPolicy()
-    }
-
-    private val _wideSend = MutableStateFlow(false)
-    val wideSend: StateFlow<Boolean> = _wideSend
-    fun setWideSend(on: Boolean) {
-        _wideSend.value = on
-        prefs.edit().putBoolean("wide_send", on).apply()
-    }
-
-    val uploadRates = listOf(28, 24, 16, 3)
-    private val _uploadRate = MutableStateFlow(24)
-    val uploadRate: StateFlow<Int> = _uploadRate
-    fun setUploadRate(rate: Int) {
-        require(rate in uploadRates)
-        _uploadRate.value = rate
-        prefs.edit().putInt("upload_rate", rate).apply()
-    }
-
-    private val _wifiPriority = MutableStateFlow(false)
-    val wifiPriority: StateFlow<Boolean> = _wifiPriority
-    fun setWifiPriority(on: Boolean) {
-        _wifiPriority.value = on
-        prefs.edit().putBoolean("manual_upload_limit", on).putInt("upload_rate", _uploadRate.value).apply()
-    }
-
-    private val _fastSend = MutableStateFlow(false)
-    // Independent opt-in for pausing Wi-Fi with a fixed 5 GHz channel.
-    val fastSend: StateFlow<Boolean> = _fastSend
-
-    fun setFastSend(on: Boolean) {
-        _fastSend.value = on
-        prefs.edit().putBoolean(fastSendKey(_channel.value), on).apply()
-        DiagLog.i(TAG, "faster sends ${if (on) "on" else "off"}")
-        pushPolicy()
-    }
-
     /** What the radios are doing now, for the settings screen: Wi-Fi frequency (MHz, 0 = none), AirDrop channel. */
     data class Radios(val wifiMhz: Int = 0, val airdropChannel: Int = 0, val known: Boolean = false)
 
@@ -308,56 +250,53 @@ object Hub {
         _radios.value = Radios(wifi, ch, true)
     }
 
-    private fun yieldForSends() = _fastSend.value && _channel.value != Channel.Ch6
-
-    /**
-     * AirDrop runs beside Wi-Fi (coexistence on) and does not pause or slow it, except for sends when the user
-     * turned "faster sends" on. The old Wi-Fi-off marker is cleared.
-     */
-    private fun pushPolicy() {
-        val pinned = _channel.value == Channel.Ch149
-        askModule(Intent().putExtra("cmd", "policy")
-            .putExtra("yield", !pinned && yieldForSends())
-            .putExtra("pause_pinned", pinned && yieldForSends()))
-        Thread({
-            RadioInstaller.syncChannelMarker(false)
-            RadioInstaller.syncChannelPin(_channel.value.pin)
-        }, "airdrop-policy-marker").start()
+    // An older module may still be loaded in OnePlus Share until it restarts after an APK upgrade.
+    private fun resetLegacyPolicy() {
+        askModule(Intent().putExtra("cmd", "policy").putExtra("yield", false).putExtra("pause_pinned", false))
     }
 
     private val policyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun startPolicyEngine() {
         policyScope.launch {
-            combine(_status, _airdrop, _connected, _outgoing) { st, on, up, out ->
-                on && up && st.coexAvailable && !st.coexWanted && out.values.none { it.active }
-            }.distinctUntilChanged().collectLatest { needOn ->
-                if (!needOn) return@collectLatest
-                // With faster sends the share module turns coexistence off just before a send and back on
-                // after it; give it that time before stepping in, in case it never got to turn it back on.
-                if (yieldForSends()) delay(FAST_SEND_GRACE_MS)
-                setCoex(true)
+            combine(_status, _airdrop, _connected, _outgoing, _incoming) { st, on, up, out, inc ->
+                on && up && st.coexAvailable && !st.coexWanted &&
+                    out.values.none { it.active } && inc.none { it.state == ReceiveState.Receiving }
+            }.distinctUntilChanged().collect { needOn ->
+                if (needOn) enableCoexistence()
             }
         }
         policyScope.launch {
             combine(_incoming, _outgoing) { inc, out ->
                 inc.any { it.state == ReceiveState.Receiving } || out.values.any { it.active }
-            }.distinctUntilChanged().collect { busy -> holdAwake(busy) }
+            }.distinctUntilChanged().collectLatest { busy ->
+                if (busy) keepTransferAwake()
+            }
         }
         policyScope.launch { _airdrop.collect { syncKeepAlive() } }
         startPanelMirror()
     }
 
-    private var wakeLock: android.os.PowerManager.WakeLock? = null
-
-    /** A transfer must not stall because the screen went off and the CPU went to sleep. */
-    @Synchronized private fun holdAwake(busy: Boolean) {
-        runCatching {
-            val lock = wakeLock ?: ctx.getSystemService(android.os.PowerManager::class.java)
+    // Android applies low-latency Wi-Fi only while connected, screen on and
+    // foreground. Let it manage station power saving without changing wlan0.
+    private suspend fun keepTransferAwake() {
+        val cpu = runCatching {
+            ctx.getSystemService(android.os.PowerManager::class.java)
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "AirDrop:transfer")
-                .apply { setReferenceCounted(false) }.also { wakeLock = it }
-            if (busy) lock.acquire(WAKE_LOCK_MAX_MS) else if (lock.isHeld) lock.release()
-        }.onFailure { DiagLog.w(TAG, "wake lock: $it") }
+                .apply { acquire(WAKE_LOCK_MAX_MS) }
+        }.onFailure { DiagLog.w(TAG, "wake lock: $it") }.getOrNull()
+        val wifi = runCatching {
+            ctx.getSystemService(WifiManager::class.java)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "AirDrop:transfer")
+                .apply { acquire() }
+        }.onFailure { DiagLog.w(TAG, "Wi-Fi lock: $it") }.getOrNull()
+        try {
+            delay(WAKE_LOCK_MAX_MS)
+        } finally {
+            // collectLatest cancels this block as soon as the last transfer ends.
+            runCatching { if (wifi?.isHeld == true) wifi.release() }
+            runCatching { if (cpu?.isHeld == true) cpu.release() }
+        }
     }
 
     private const val WAKE_LOCK_MAX_MS = 2 * 60 * 60_000L
@@ -368,12 +307,8 @@ object Hub {
         KeepAliveService.sync(ctx, _airdrop.value && prefs.getBoolean("radio_installed", false))
     }
 
-    private const val POLICY_KEY = "wifi_policy"
-    private const val CHANNEL_KEY = "airdrop_channel"
     private const val NAME_KEY = "airdrop_name"
-    private const val FAST_SEND_KEY = "fast_send"
     private const val SEEN_NAMES_KEY = "seen_names"
-    private const val FAST_SEND_GRACE_MS = 90_000L
     private const val NAME_SETTLE_MS = 6_000L
     private const val WIFI_OFF_BY_US = "wifi_off_by_us"
 
@@ -382,22 +317,14 @@ object Hub {
         ctx = app.applicationContext
         DiagLog.init(ctx)
         _airDropName.value = prefs.getString(NAME_KEY, null).orEmpty()
-        val storedChannel = prefs.getString(CHANNEL_KEY, null)
-        _channel.value = Channel.stored(storedChannel)
-        if (storedChannel != null && storedChannel != _channel.value.name) {
-            prefs.edit().putString(CHANNEL_KEY, _channel.value.name).apply()
-        }
-        _wifiPriority.value = prefs.getBoolean("manual_upload_limit", false)
-        // The old Wi-Fi priority experiment reduced upload speed without reserving airtime.
-        // Keep the numeric selection but require an explicit opt-in to the manual cap.
-        _uploadRate.value = prefs.getInt("upload_rate", 24)
-            .takeIf { it in uploadRates } ?: 24
-        _wideSend.value = prefs.getBoolean("wide_send", false)
-        _fastSend.value = _channel.value != Channel.Ch6 && prefs.getBoolean(fastSendKey(_channel.value), false)
+        // The radio watchdog owns channel selection, including after an upgrade from a pinned session.
+        prefs.edit().remove("airdrop_channel").remove("wifi_policy").remove("station_awake")
+            .remove("manual_upload_limit").remove("upload_rate").remove("wide_send")
+            .remove("fast_send").remove("pause_wifi_on_149").apply()
         if (prefs.getBoolean(WIFI_OFF_BY_US, false)) {
             // An older build turned Wi-Fi off for a transfer and never got to turn it back on.
-            prefs.edit().putBoolean(WIFI_OFF_BY_US, false).remove(POLICY_KEY).apply()
-            Thread({ RadioInstaller.setWifi(true) }, "airdrop-wifi-restore").start()
+            prefs.edit().putBoolean(WIFI_OFF_BY_US, false).apply()
+            Thread({ RadioInstaller.restoreWifi() }, "airdrop-wifi-restore").start()
         }
         startPolicyEngine()
         if (!prefs.contains(AIRDROP_KEY)) {
@@ -409,7 +336,6 @@ object Hub {
             fastSendMarker().delete()
             // Also disarm 1.0.29 on tablets that upgrade the APK first.
             File(ctx.filesDir, "fast-send-awake").delete()
-            prefs.edit().remove("station_awake").apply()
         }
         AppleIdentity.init(ctx)
         BleWakeAdvertiser.attach(ctx)
@@ -909,8 +835,7 @@ object Hub {
             lastFastMarkerUpdate = 0L
         } else if (lastFastMarkerUpdate == 0L || android.os.SystemClock.elapsedRealtime() - lastFastMarkerUpdate >= 5_000L) {
             val marker = fastSendMarker()
-            val wide = _wideSend.value && _channel.value == Channel.Ch149
-            runCatching { marker.writeText(if (wide) "wide80\n" else "sending\n") }
+            runCatching { marker.writeText("sending\n") }
                 .onFailure { DiagLog.w(TAG, "could not update send-rate marker", it) }
             lastFastMarkerUpdate = android.os.SystemClock.elapsedRealtime()
         }
@@ -1081,9 +1006,9 @@ object Hub {
         return paths.map { byOld[it] ?: it }
     }
 
-    fun setCoex(on: Boolean) {
+    private fun enableCoexistence() {
         _coexRequestFailed.value = false
-        client.send(Cmd.setCoex(on)) { _coexRequestFailed.value = true }
+        client.send(Cmd.setCoex(true)) { _coexRequestFailed.value = true }
         client.send(Cmd.status(), ttlMs = 0)
     }
 
@@ -1270,13 +1195,11 @@ object Hub {
     /** Macs whose send the share panel started; their progress is mirrored to the module's card. */
     private val panelMacs = ConcurrentHashMap<String, Outgoing>()
 
-    private fun panelIdentitySend(mac: String, paths: List<String>, urls: List<String>, publicPeer: Boolean, fromApp: Boolean, source: String?, size: Long, wifiMhz: Int) {
+    private fun panelIdentitySend(mac: String, paths: List<String>, urls: List<String>, publicPeer: Boolean, fromApp: Boolean, source: String?, size: Long) {
         val target = if (publicPeer) {
             if (paths.size != 1 || urls.isNotEmpty()) return
             // Only the selected MAC is eligible in public mode. No Apple ID or name matching.
-            AppleIdentity.Target(mac, "", mac, "8770", "0", publicPeer = true,
-                limitMiB = if (WifiBand.paceUpload(wifiMhz, _wifiPriority.value, _channel.value == Channel.Ch149, _fastSend.value))
-                    _uploadRate.value else 0)
+            AppleIdentity.Target(mac, "", mac, "8770", "0", publicPeer = true)
         } else AppleIdentity.targets.value.firstOrNull { it.mac.equals(mac, ignoreCase = true) }
         DiagLog.i(TAG, "the share panel sends ${paths.size} file(s) and ${urls.size} link(s) to ${Redact.mac(mac)} (public=$publicPeer)")
         val watch: SendWatch
@@ -1434,12 +1357,11 @@ object Hub {
                 val paths = o.optJSONArray("paths")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
                 val urls = o.optJSONArray("urls")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
                 panelIdentitySend(o.optString("mac"), paths, urls, streaming, streaming && o.optBoolean("from_app"),
-                    o.optString("path"), o.optLong("size", -1L), o.optInt("wifi_mhz"))
+                    o.optString("path"), o.optLong("size", -1L))
                 return
             }
             if (o.optString("ev") == "send_wake") {
-                // The module is about to switch channels for a send, or the send is still waiting: advertise
-                // the BLE wake from here until the send ends (released with the send's own hold).
+                // Keep BLE advertising while the receiver is still being asked.
                 val mac = o.optString("mac")
                 if (mac.isNotEmpty()) wakeReceiver(wakeFor(mac), SEND_WAKE_MS)
                 return
@@ -1460,7 +1382,7 @@ object Hub {
             _connected.value = true
             lastSeenAt = android.os.SystemClock.elapsedRealtime()
             markRadioInstalled()
-            pushPolicy()
+            resetLegacyPolicy()
             checkHealthNow()
             if (_discovering.value) { AppleIdentity.search(); askDiscover(true) }
         } else policyScope.launch {
@@ -1705,6 +1627,7 @@ object Hub {
             }
             is Event.Status -> {
                 _status.value = e
+                if (e.coexWanted) _coexRequestFailed.value = false
                 keepMode(e)
             }
             is Event.Inbox -> {

@@ -34,7 +34,7 @@ object AppleIdentity {
     )
 
     /** A device that answered the identity search. */
-    data class Target(val mac: String, val name: String, val address: String, val port: String, val flags: String, val publicPeer: Boolean = false, val limitMiB: Int = 0)
+    data class Target(val mac: String, val name: String, val address: String, val port: String, val flags: String, val publicPeer: Boolean = false)
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
@@ -337,11 +337,7 @@ object AppleIdentity {
      * [report] gets the state, the bytes sent, the total and an error text.
      */
     fun send(target: Target, items: List<String>, cancelled: () -> Boolean, report: (SendState, Long, Long, String) -> Unit) {
-        val mode = when {
-            !target.publicPeer -> "send"
-            target.limitMiB > 0 -> "send-public-paced ${target.limitMiB}"
-            else -> "send-public"
-        }
+        val mode = if (target.publicPeer) "send-public" else "send"
         DiagLog.i(TAG, "$mode to ${Redact.name(target.name)} (${Redact.mac(target.mac)}): ${items.size} item(s)")
         val cmd = "echo PID \$\$; exec ${quote(bin)} $mode ${quote(dir.path)} $IFACE ${quote(target.address)} " +
             "${quote(target.port)} ${quote(target.flags)} ${quote(deviceName())} ${quote(target.name)} " + items.joinToString(" ") { quote(it) }

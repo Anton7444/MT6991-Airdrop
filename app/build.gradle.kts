@@ -14,8 +14,8 @@ android {
         applicationId = "com.owly.android"
         minSdk = 31
         targetSdk = 35
-        versionCode = 144
-        versionName = "1.0.44-mt6991-test"
+        versionCode = 145
+        versionName = "1.0.45-mt6991-test"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -82,6 +82,7 @@ val verifyRadioAssets by tasks.registering {
         ZipFile(archive.asFile).use { zip ->
             val sources = mapOf(
                 "service.sh" to "service.sh",
+                "bin/channel.sh" to "channel.sh",
                 "bin/stack.sh" to "stack.sh",
                 "bin/remove.sh" to "remove.sh",
                 "bin/owly-watch.sh" to "owly-watch.sh",
