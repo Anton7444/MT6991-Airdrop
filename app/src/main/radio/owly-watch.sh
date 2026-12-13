@@ -424,25 +424,28 @@ check_app() {
 
 while true; do
     check_app
-    channel=$(preferred_channel)
-    if [ "$channel" != "$CH" ] && [ "$channel" = "${previous_channel:-}" ] &&
+    enabled=0
+    wanted && enabled=1
+    channel=$(preferred_channel "$enabled")
+    if [ "$channel" != "$CH" ] && { [ "$enabled" = 1 ] || [ "$channel" = "${previous_channel:-}" ]; } &&
         ! airdrop_connection_open; then
         if stop_owly; then
             CH=$channel
             rm -f "$MARK"
             idle_start_at=0
             last_rx=""
-            log "selected AirDrop channel $CH for the current Wi-Fi band"
+            log "selected AirDrop channel $CH (enabled=$enabled)"
         else
             log "could not stop the previous daemon for a channel change"
         fi
     fi
     previous_channel=$channel
 
-    if ! wanted; then
+    if [ "$enabled" = 0 ]; then
         if [ "$was_wanted" != "no" ]; then
             log "AirDrop not wanted (oshare_state != 1); keeping hands off the radio"
             was_wanted="no"
+            wifi_checked=""
             restore_tcp
         fi
         hold_since=""
@@ -596,6 +599,17 @@ while true; do
     fi
 
     if [ -z "$bad" ]; then
+        if [ "$CH" = 149 ] && [ -z "${wifi_checked:-}" ] &&
+            iw dev wonder0 info 2>/dev/null | grep -q 'channel 149 ' &&
+            ! airdrop_connection_open; then
+            wifi_checked=1
+            # A daemon recovery can briefly toggle oshare_state. Bound any
+            # reconnection attempts even if the peer keeps restarting.
+            if [ "$(now)" -ge "${wifi_retry_after:-0}" ]; then
+                wifi_retry_after=$(( $(now) + 120 ))
+                prefer_wifi_24 "$(wifi_freq wlan0)" "$(wifi_freq wlan1)"
+            fi
+        fi
         between_rounds=0
         if [ "$rebuilds" -gt 0 ]; then
             last=0

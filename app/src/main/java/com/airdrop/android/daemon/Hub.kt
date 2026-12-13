@@ -238,7 +238,7 @@ object Hub {
     val airdrop: StateFlow<Boolean> = _airdrop
 
     /** What the radios are doing now, for the settings screen: Wi-Fi frequency (MHz, 0 = none), AirDrop channel. */
-    data class Radios(val wifiMhz: Int = 0, val airdropChannel: Int = 0, val known: Boolean = false)
+    data class Radios(val wifiMhz: Int = 0, val airdropChannel: Int = 0, val known: Boolean = false, val secondaryMhz: Int = 0)
 
     private val _radios = MutableStateFlow(Radios())
     val radios: StateFlow<Radios> = _radios
@@ -246,8 +246,7 @@ object Hub {
 
     fun refreshRadios() = once(radiosBusy, "airdrop-radios") {
         if (_rootOk.value != true) return@once
-        val (wifi, ch) = RadioInstaller.radioChannels()
-        _radios.value = Radios(wifi, ch, true)
+        _radios.value = RadioInstaller.radioChannels()
     }
 
     // An older module may still be loaded in OnePlus Share until it restarts after an APK upgrade.

@@ -63,18 +63,60 @@ t=100; judge 620000; test "$idx" = 2
 t=103; judge 290000; test "$idx:$trial" = 1:down
 t=107; judge 200000; test "$idx" = 2
 t=111; judge 280000; test "$idx:$trial" = 2:
+# Even if backoff ends after the downshift hold, an upward probe gets a turn.
+t=140; judge 12500; test "$idx:$trial" = 3:up
+t=144; judge 100000; test "$idx:$trial" = 3:
+idx=0; t=160; judge 12500; test "$idx:$trial" = 1:up
+t=164; judge 1000; test "$idx:$trial" = 0:
+t=170; judge 12500; test "$idx:$trial" = 0:
+# Steady 100 kB/s at the top and bottom must not rule out intermediate rates.
+idx=$TOP; hold_until=0; best=0
+t=180; judge 100000; test "$idx:$trial" = 1:down
+t=184; judge 99000; test "$idx:$trial:$trial_from" = 2:down:5
+t=188; judge 105000; test "$idx:$trial:$trial_from" = 3:down:5
+t=192; judge 4250000; test "$idx:$trial" = 3:
+idx=$TOP; t=200; judge 100000; test "$idx" = 1
+t=204; judge 0; test "$idx:$trial" = 5:
 """, text=True, check=True)
 print("Low-rate recovery, idle and backoff checks passed")
 
-# Exercise the real selection and switching code against simulated links.
 from tempfile import TemporaryDirectory
+with TemporaryDirectory() as folder:
+    subprocess.run(["sh", "-eu"], cwd=folder, check=True, input=constants + "\n" + judge + """
+SEND_MARKER=$PWD/fast-send
+t=100; marker_fresh=""; tx_rate=100000; rx_rate=1000; recv_until=0; send_until=0
+track_send; test "$send_until" = 0
+t=101; track_send; test "$send_until" = 111
+t=102; rx_rate=1000000; recv_until=107; track_send; test "$send_until" = 0
+reset_session
+t=103; tx_rate=12500; track_send; test "$send_until" = 0
+t=104; tx_rate=0; track_send
+t=105; tx_rate=12500; track_send; test "$send_until" = 0
+t=106; track_send; test "$send_until" = 116
+mode=send; applied=old; trial=up; saved_channel=149; rsaved_channel=6; sample_at=105
+reset_session
+test "$mode:$applied:$trial:$saved_channel:$rsaved_channel:$sample_at" = "discover:::::"
+test "$send_until:$recv_until:$tx_rate:$rx_rate" = "0:0:0:0"
+# A fresh app marker starts a slow large transfer immediately, including
+# before the first byte counter update. Ignore broken, stale and future files.
+read_send_marker; test -z "$marker_fresh"
+echo sending >fast-send; modified=$(stat -c %Y fast-send)
+t=$((modified - 1)); read_send_marker; test -z "$marker_fresh"
+t=$modified; read_send_marker; track_send; test "$send_until" = "$((t + 10))"
+t=$((modified + 29)); read_send_marker; test -n "$marker_fresh"
+t=$((modified + 30)); read_send_marker; test -z "$marker_fresh"
+echo invalid >fast-send; t=$(stat -c %Y fast-send); read_send_marker; test -z "$marker_fresh"
+""", text=True)
+print("Passed slow sends, ACK isolation, session reset and marker expiry")
+
+# Exercise the real selection and switching code against simulated links.
 watch = (radio / "owly-watch.sh").read_text()
 policy = (radio / "channel.sh").read_text()
 assert "svc wifi disable" not in watch
 assert 'bin/channel.sh' in watch and 'bin/channel.sh' in (radio / "stack.sh").read_text()
 guard = watch[watch.index("airdrop_connection_open()"):watch.index("light_rebuild()")]
 guard = guard.replace("/proc/net/", "./")
-switch = watch[watch.index("    channel=$(preferred_channel)"):watch.index("    if ! wanted; then", watch.index("    channel=$(preferred_channel)"))]
+switch = watch[watch.index("    enabled=0\n    wanted"):watch.index('    if [ "$enabled" = 0 ]; then')]
 with TemporaryDirectory() as folder:
     subprocess.run(["sh", "-eu"], cwd=folder, check=True, input="""
 MODDIR=$PWD
@@ -83,18 +125,18 @@ touch profiles/6/owly
 chmod +x profiles/6/owly
 """ + policy + guard + """
 iw() { echo "   freq: $freq"; }
-settings() { echo "$enabled"; }
-enabled=1
+settings() { echo "$active"; }
+wanted() { test "$active" = 1; }
+active=1
 cmd() { echo "WifiInfo: Frequency: ${fallback:-0} MHz"; }
-freq=""; fallback=2412; test "$(preferred_channel)" = 149
-fallback=5240; test "$(preferred_channel)" = 6
+freq=""; fallback=2412; test "$(wifi_freq)" = 2412
+fallback=5240; test "$(wifi_freq)" = 5240
 fallback=""
-echo 149 >channel-pin
-for freq in 5180 5240.0 5500 5805 ""; do test "$(preferred_channel)" = 6; done
 echo 6 >channel-pin
-for freq in 2412 2437 2462 5745 5955; do test "$(preferred_channel)" = 149; done
-freq=""; enabled=0; test "$(preferred_channel)" = 149
-enabled=1; freq=5240; CH=149; MARK=mark
+for freq in 2412 2437 2462 5180 5240.0 5500 5745 5805 5955 ""; do
+    test "$(preferred_channel)" = 149
+done
+freq=5240; CH=6; MARK=mark
 ss() { return 1; }
 stop_owly() { echo stopped >>stops; }
 log() { :; }
@@ -102,22 +144,62 @@ poll() {
 """ + switch + """
 }
 touch tcp tcp6
-poll; test "$CH" = 149
 echo "1: ABC:2242 DEF:FFFF 01" >tcp6
-poll; test "$CH" = 149
+poll; test "$CH" = 6
 echo "1: ABC:AAAA DEF:2243 01" >tcp6
-poll; test "$CH" = 149
+poll; test "$CH" = 6
 echo "1: ABC:2242 DEF:FFFF 0A" >tcp6
-poll; test "$CH" = 6
-freq=2412; poll; test "$CH" = 6
-ss() { echo "ESTAB 0 0 [addr%awdl0]:443 [peer]:500"; }
-poll; test "$CH" = 6
-ss() { echo "ESTAB 0 0 [addr]:443 [peer]:500"; }
 poll; test "$CH" = 149
-test "$(wc -l <stops)" = 2
-freq=5240; rm profiles/6/owly; test "$(preferred_channel)" = 149
+active=0; poll; test "$CH" = 149
+ss() { echo "ESTAB 0 0 [addr%awdl0]:443 [peer]:500"; }
+poll; test "$CH" = 149
+ss() { echo "ESTAB 0 0 [addr]:443 [peer]:500"; }
+poll; test "$CH" = 6
+active=1; poll; test "$CH" = 149
+test "$(wc -l <stops)" = 3
+rm profiles/6/owly; test "$(preferred_channel 0)" = 149
+
+iw() {
+    case "$3" in
+        link) echo "   freq: 2412"; echo "   SSID: Home Wi-Fi" ;;
+        info) echo "type managed" ;;
+        scan) cat results ;;
+        disconnect) echo "$2" >> releases ;;
+    esac
+}
+ip() { echo 'default via 192.168.1.1'; }
+wpa_cli() { echo "$4" > roam; echo OK; }
+prefer_wifi_24 2412 5240
+test "$(cat releases)" = wlan1
+prefer_wifi_24 5240 2437
+test "$(tail -1 releases)" = wlan0
+ip() { :; }
+prefer_wifi_24 2412 5240
+test "$(wc -l <releases)" = 2
+cat >results <<'SCAN'
+BSS 00:11:22:33:44:55(on wlan0)
+    last seen: 400 ms ago
+    freq: 2412
+    signal: -38.50 dBm
+    SSID: Home Wi-Fi Plus
+BSS 00:11:22:33:44:66(on wlan0)
+    last seen: 90000 ms ago
+    freq: 2412
+    signal: -45.50 dBm
+    SSID: Home Wi-Fi
+SCAN
+prefer_wifi_24 5240 ""
+test ! -e roam
+sed -i 's/90000/1000/' results
+prefer_wifi_24 5240 ""
+test "$(cat roam)" = 00:11:22:33:44:66
+ss() { echo "ESTAB 0 0 [addr%awdl0]:443 [peer]:500"; }
+rm roam
+prefer_wifi_24 5240 ""
+test ! -e roam
+test "$(wc -l <releases)" = 2
 """, text=True)
-print("Passed automatic channel selection, migration, debounce and transfer guards")
+print("Passed active 149, idle release, dual Wi-Fi, same-SSID roam and transfer guards")
 
 receive = speed[speed.index("start_receive()"):speed.index("# One finished measurement window at the current rate")]
 track = speed[speed.index("track_receive()"):speed.index("while :; do", speed.index("track_receive()"))]

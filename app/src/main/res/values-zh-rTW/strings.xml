@@ -194,7 +194,7 @@
     <string name="id_filter_notice">此功能比對聯絡資料，未驗證 Apple 簽章。篩選未運作時，任何人都能發送請求。接受前請確認對方身分。</string>
 
     <string name="wifi_title">Wi-Fi 與 AirDrop · 自動選頻</string>
-    <string name="wifi_body">AirDrop 會根據 Wi-Fi 連線自動選擇頻道。</string>
+    <string name="wifi_body">開啟 AirDrop 時使用 5 GHz 頻道 149，Wi-Fi 優先使用 2.4 GHz。</string>
     <string name="name_title">AirDrop 名稱</string>
     <string name="name_body">其他人看到的名稱：「%1$s」。</string>
     <string name="name_field">對方看到的名稱</string>
@@ -209,7 +209,8 @@
     <string name="save_folder_internal_only">請選擇內部儲存空間中的資料夾。</string>
     <string name="auto_open_title">自動開啟接收的檔案</string>
     <string name="auto_open_sub">檔案一收到就打開。</string>
-    <string name="wifi_conflict">Wi-Fi 與 AirDrop 目前使用同一頻段的不同頻道，下載可能變慢。</string>
+    <string name="wifi_slow_profile">AirDrop 仍在 2.4 GHz，請檢查無線服務版本及頻道是否可用。</string>
+    <string name="wifi_conflict">仍有 5 GHz Wi-Fi 連線與 AirDrop 衝突。請改連 2.4 GHz 並關閉雙 Wi-Fi 加速。</string>
     <string name="wifi_none">Wi-Fi：未連線</string>
     <string name="wifi_on_band">Wi-Fi：%1$s GHz 頻道 %2$d</string>
     <string name="airdrop_on_channel">AirDrop：頻道 %1$d（%2$s GHz）</string>

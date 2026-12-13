@@ -765,12 +765,19 @@ private fun WifiCard() {
             }
         }
     }
-    val wifiText = when (WifiBand.bandOf(radios.wifiMhz)) {
-        WifiBand.Band.None -> stringResource(R.string.wifi_none)
-        WifiBand.Band.G24 -> stringResource(R.string.wifi_on_band, "2.4", WifiBand.channelOf(radios.wifiMhz))
-        WifiBand.Band.G5 -> stringResource(R.string.wifi_on_band, "5", WifiBand.channelOf(radios.wifiMhz))
-        WifiBand.Band.G6 -> stringResource(R.string.wifi_on_band, "6", WifiBand.channelOf(radios.wifiMhz))
+    val active by Hub.airdrop.collectAsStateWithLifecycle()
+    val stations = listOf(radios.wifiMhz, radios.secondaryMhz).filter { it > 0 }.distinct()
+    val wifiLabels = mutableListOf<String>()
+    for (mhz in stations) {
+        val band = when (WifiBand.bandOf(mhz)) {
+            WifiBand.Band.G24 -> "2.4"
+            WifiBand.Band.G5 -> "5"
+            WifiBand.Band.G6 -> "6"
+            WifiBand.Band.None -> continue
+        }
+        wifiLabels += stringResource(R.string.wifi_on_band, band, WifiBand.channelOf(mhz))
     }
+    val wifiText = if (wifiLabels.isEmpty()) stringResource(R.string.wifi_none) else wifiLabels.joinToString(" + ")
     val airdropText = when (radios.airdropChannel) {
         6 -> stringResource(R.string.airdrop_on_channel, 6, "2.4")
         149 -> stringResource(R.string.airdrop_on_channel, 149, "5")
@@ -780,7 +787,8 @@ private fun WifiCard() {
         connected && coexRequestFailed -> stringResource(R.string.coex_request_failed)
         connected && (!status.coexAvailable || (status.coexWanted && !status.coexActive)) ->
             status.coexReason.ifBlank { stringResource(R.string.coex_unavailable) }
-        WifiBand.conflicts(radios.wifiMhz, radios.airdropChannel) -> stringResource(R.string.wifi_conflict)
+        active && radios.airdropChannel == 6 -> stringResource(R.string.wifi_slow_profile)
+        active && stations.any { WifiBand.conflicts(it, radios.airdropChannel) } -> stringResource(R.string.wifi_conflict)
         else -> null
     }
     SettingsCard(

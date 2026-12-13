@@ -43,6 +43,16 @@ class SaveDirsTest {
 }
 
 class WifiBandTest {
+    @Test fun dualWifiAndActualChannelOverrideStaleProfile() {
+        val radios = RadioInstaller.parseRadios("W 2437\nS 5240\nC 149\nE /data/adb/o13/profiles/6/owly")
+        assertEquals(2437, radios.wifiMhz)
+        assertEquals(5240, radios.secondaryMhz)
+        assertEquals(149, radios.airdropChannel)
+        assertEquals(true, WifiBand.conflicts(radios.secondaryMhz, radios.airdropChannel))
+        assertEquals(0, RadioInstaller.parseRadios("W 5240\nC 149").airdropChannel)
+        assertEquals(6, RadioInstaller.parseRadios("W 5240\nE /profiles/6/owly").airdropChannel)
+    }
+
     @Test fun channels() {
         assertEquals(6, WifiBand.channelOf(2437))
         assertEquals(36, WifiBand.channelOf(5180))

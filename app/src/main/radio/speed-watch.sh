@@ -78,7 +78,7 @@ WINDOW=3            # seconds of traffic per measurement
 SETTLE=1            # seconds ignored after a rate change
 COLLAPSE=300000     # bytes/s: below this a send is considered collapsed
 RX_MIN=8000         # include sustained 0.1 Mbps receives (12,500 B/s)
-TRICKLE=20000       # bytes/s: above this something is trying to get through
+TRICKLE=8000        # bytes/s: sustained sends, including 0.1 Mbps
 PROBE_GAP=15        # seconds before the first attempt at a faster rate
 PROBE_GAP_MAX=120
 HOLD=30             # seconds to leave the rate alone after a step down that did not help
@@ -111,7 +111,6 @@ prev_tx=""
 prev_rx=""
 send_until=0
 recv_until=0
-busy_until=0
 tick=0
 win_n=0
 win_sum=0
@@ -333,16 +332,24 @@ judge() {
     case "$trial" in
         down)
             trial=""
-            if [ "$g" -gt $((ref / 100 * 115)) ] && [ "$g" -gt "$TRICKLE" ]; then
+            if [ "$g" -gt $((ref / 100 * 115)) ] && [ "$g" -ge "$TRICKLE" ]; then
                 note "step $idx is better: $((g / 1000)) kB/s (was $((ref / 1000)))"
                 best=$g; probe_gap=$PROBE_GAP; probe_at=$((t + PROBE_GAP))
+            elif [ "$trial_from" = "$TOP" ] && [ "$ref" -ge "$TRICKLE" ] &&
+                [ "$ref" -lt "$COLLAPSE" ] && [ "$g" -ge "$TRICKLE" ] &&
+                [ "$idx" -lt $((TOP - 1)) ]; then
+                # A 5 -> 1 -> 5 loop misses every intermediate rate. Compare
+                # each to the same baseline and roll back on idle/cancellation.
+                next_idx=$((idx + 1))
+                idx=$trial_from
+                try_step "$next_idx" down "$ref"
             else
                 note "step $idx did not help ($((g / 1000)) kB/s); back to step $trial_from"
                 idx=$trial_from; hold_until=$((t + HOLD)); reset_window
                 # A slower rate just failed. Test one step up after the next live window.
                 # Keep exponential backoff if a faster rate has already failed.
                 if [ "$idx" -lt "$TOP" ] && [ "$probe_gap" -eq "$PROBE_GAP" ] &&
-                    [ "$ref" -gt "$TRICKLE" ]; then probe_at=$t; fi
+                    [ "$ref" -ge "$TRICKLE" ]; then probe_at=$t; fi
             fi
             ;;
         up)
@@ -359,8 +366,16 @@ judge() {
             ;;
         *)
             [ "$g" -gt "$best" ] && best=$g
+            # A failed downshift has ruled out slower rates. Give a due upward
+            # probe priority even when the hold expired during backoff.
+            if [ "$idx" -lt "$TOP" ] && [ "$t" -ge "$probe_at" ] &&
+                [ "$g" -ge "$TRICKLE" ] && [ "$g" -lt "$COLLAPSE" ] &&
+                { [ "$idx" -eq 0 ] || [ "$hold_until" -gt 0 ]; }; then
+                try_step $((idx + 1)) up "$g"
+                return
+            fi
             if [ "$idx" -gt 0 ] && [ "$t" -ge "$hold_until" ] &&
-                { [ -n "$marker_fresh" ] || [ "$g" -gt "$TRICKLE" ]; }; then
+                { [ -n "$marker_fresh" ] || [ "$g" -ge "$TRICKLE" ]; }; then
                 if [ "$g" -lt "$COLLAPSE" ]; then
                     if [ "$idx" -gt "$SAFE_IDX" ]; then try_step "$SAFE_IDX" down "$g"; else try_step 0 down "$g"; fi
                     return
@@ -369,10 +384,7 @@ judge() {
                     return
                 fi
             fi
-            # Also probe when a failed downshift has ruled out slower rates.
-            # Without this, 20–300 kB/s at step 1 can keep retrying step 0 forever.
-            if [ "$idx" -lt "$TOP" ] && [ "$t" -ge "$probe_at" ] &&
-                { [ "$g" -ge "$COLLAPSE" ] || { { [ "$idx" -eq 0 ] || [ "$t" -lt "$hold_until" ]; } && [ "$g" -gt "$TRICKLE" ]; }; }; then
+            if [ "$idx" -lt "$TOP" ] && [ "$t" -ge "$probe_at" ] && [ "$g" -ge "$COLLAPSE" ]; then
                 try_step $((idx + 1)) up "$g"
             fi
             ;;
@@ -392,6 +404,48 @@ track_receive() {
     fi
 }
 
+# The app refreshes its marker every five seconds during public and
+# identity sends. A crash must not leave us in transmit mode indefinitely.
+read_send_marker() {
+    marker_fresh=""
+    [ -f "$SEND_MARKER" ] || return 0
+    modified=$(stat -c %Y "$SEND_MARKER" 2>/dev/null) || return 0
+    case "$modified" in ''|*[!0-9]*) return 0 ;; esac
+    age=$((t - modified))
+    [ "$age" -ge 0 ] && [ "$age" -lt 30 ] || return 0
+    case "$(head -c 16 "$SEND_MARKER" 2>/dev/null)" in
+        sending|wide80) marker_fresh=1 ;;
+    esac
+}
+
+# Progress from the share panel can precede the marker. Small sends must be
+# sustained and TX-dominant so discovery bursts and inbound ACKs do not count.
+track_send() {
+    if [ -n "$marker_fresh" ]; then
+        send_until=$((t + 10))
+        tx_candidate=""
+    elif [ "$tx_rate" -ge "$TRICKLE" ] && [ "$tx_rate" -gt "$rx_rate" ]; then
+        if [ "$tx_rate" -gt 100000 ] || [ -n "${tx_candidate:-}" ]; then
+            send_until=$((t + 10))
+        fi
+        tx_candidate=1
+    else
+        tx_candidate=""
+        if [ "$t" -lt "$recv_until" ]; then send_until=0; fi
+    fi
+}
+
+# A restarted daemon can reuse the same wonder0 index on a different
+# channel. Discard measurements and trials from the old session together.
+reset_session() {
+    mode=discover; applied=""
+    saved_channel=""; rsaved_channel=""
+    trial=""; rtrial=""; sample_at=""
+    tx_candidate=""; rx_candidate=""
+    tx_rate=0; rx_rate=0
+    send_until=0; recv_until=0
+}
+
 while :; do
     t=$(date +%s)
     tick=$((tick + 1))
@@ -407,44 +461,36 @@ while :; do
     fi
     prev_tx=$tx9; prev_rx=$rx9
 
-    # The share app reads sent bytes from this setting; keep it fresh while busy.
-    [ "$tx_rate" -gt 100000 ] && busy_until=$((t + 10))
-    if [ "$t" -lt "$busy_until" ] || [ $((tick % 5)) -eq 0 ]; then
-        settings put global airdrop_awdl_tx "$tx" 2>/dev/null
-    fi
-
+    previous_session=$session
     index=$(cat "$NET/wonder0/ifindex" 2>/dev/null)
     if [ -z "$index" ]; then
-        session=""; session_ok=""
+        session=""; session_ok=""; chan=""
     elif [ "${session%%:*}" != "$index" ] || [ -z "$session_ok" ] || [ $((tick % 5)) -eq 0 ]; then
         wanted=$(settings get system oshare_state 2>/dev/null)
         scan_log
         event=$LAST_SESSION
-        if [ "${session%%:*}" != "$index" ]; then
+        previous_chan=$chan
+        chan=$(iw dev wonder0 info 2>/dev/null | sed -n 's/.*channel \([0-9]*\).*/\1/p' | head -n 1)
+        if [ "${session%%:*}" != "$index" ] || [ "$previous_chan" != "$chan" ]; then
             width=0; confirmed_width=""; width_checked=0
         fi
-        chan=$(iw dev wonder0 info 2>/dev/null | sed -n 's/.*channel \([0-9]*\).*/\1/p' | head -n 1)
-        session="$index:$event"
+        session="$index:$chan:$event"
         case "$event" in *'session up as'*) session_ok=1 ;; *) session_ok="" ;; esac
     fi
 
-    marker_fresh=""
-    modified=$(stat -c %Y "$SEND_MARKER" 2>/dev/null)
-    case "$modified" in
-        ''|*[!0-9]*) ;;
-        *) age=$((t - modified)); [ "$age" -ge 0 ] && [ "$age" -lt 30 ] && marker_fresh=1 ;;
-    esac
-
+    if [ "$session" != "$previous_session" ]; then reset_session; fi
+    read_send_marker
     sample_coexistence
     track_receive
-    if [ -n "$marker_fresh" ] || { [ "$tx_rate" -gt 100000 ] && [ "$t" -ge "$recv_until" ]; }; then
-        send_until=$((t + 10))
+    track_send
+
+    # Keep the share panel updated even when an upload is below 100 kB/s.
+    if [ "$t" -lt "$send_until" ] || [ $((tick % 5)) -eq 0 ]; then
+        settings put global airdrop_awdl_tx "$tx" 2>/dev/null
     fi
     new=discover
-    if [ -f "$PIN" ]; then
-        if [ -n "$marker_fresh" ] || [ "$t" -lt "$busy_until" ]; then new=send; fi
-    elif [ "$t" -lt "$send_until" ]; then new=send
-    elif [ "$t" -lt "$recv_until" ]; then new=receive
+    if [ "$t" -lt "$send_until" ]; then new=send
+    elif [ "$t" -lt "$recv_until" ] && [ ! -f "$PIN" ]; then new=receive
     fi
     if [ "$new" != "$mode" ]; then
         [ "$mode" = send ] && end_send

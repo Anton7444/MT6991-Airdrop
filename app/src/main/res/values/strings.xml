@@ -194,7 +194,7 @@
     <string name="id_filter_notice">This filter matches shared contact details without verifying Apple signatures. When inactive, anyone can send a request. Confirm the sender before accepting.</string>
 
     <string name="wifi_title">Wi-Fi &amp; AirDrop · Auto</string>
-    <string name="wifi_body">AirDrop chooses its channel based on your Wi-Fi connection.</string>
+    <string name="wifi_body">AirDrop uses 5 GHz channel 149 when enabled and prefers 2.4 GHz for Wi-Fi.</string>
     <string name="name_title">AirDrop name</string>
     <string name="name_body">Others see this device as “%1$s”.</string>
     <string name="name_field">Name shown to others</string>
@@ -209,7 +209,8 @@
     <string name="save_folder_internal_only">Choose a folder in internal storage.</string>
     <string name="auto_open_title">Open received files</string>
     <string name="auto_open_sub">Show a file as soon as it arrives.</string>
-    <string name="wifi_conflict">Wi-Fi and AirDrop are using different channels on the same band. Downloads may slow down.</string>
+    <string name="wifi_slow_profile">AirDrop is still on 2.4 GHz. Check the radio service version and channel availability.</string>
+    <string name="wifi_conflict">A 5 GHz Wi-Fi link still conflicts with AirDrop. Use 2.4 GHz Wi-Fi and turn off dual Wi-Fi acceleration.</string>
     <string name="wifi_none">Wi-Fi: not connected</string>
     <string name="wifi_on_band">Wi-Fi: %1$s GHz ch %2$d</string>
     <string name="airdrop_on_channel">AirDrop: ch %1$d (%2$s GHz)</string>
