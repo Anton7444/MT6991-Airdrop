@@ -170,7 +170,8 @@ object Island {
     }
 
     @Synchronized private fun cancelSends(task: String?): Boolean {
-        val targets = sendTracks.filterValues { task == null || it.task == task }
+        if (task == null) return false
+        val targets = sendTracks.filterValues { it.task == task }
         for (mac in targets.keys) {
             val owner = cards.cancel(mac)
             cancelSendCard(mac)
@@ -202,8 +203,9 @@ object Island {
         try { SharePanel.install(m, app, loader, client, bridge) } catch (t: Throwable) { m.log(android.util.Log.ERROR, Module.TAG, "share panel setup failed", t) }
         runCatching { bridge?.close() }
         try { listenForApp() } catch (t: Throwable) { m.log(android.util.Log.ERROR, Module.TAG, "app bridge failed", t) }
-        try { holdShareStateAtSource() } catch (t: Throwable) { m.log(android.util.Log.ERROR, Module.TAG, "share-state hook failed", t) }
-        try { keepSessionAlive() } catch (t: Throwable) { m.log(android.util.Log.ERROR, Module.TAG, "session keeper failed", t) }
+        // MT6991 has its own radio setting. Leave native mode writes and corrections alone.
+        if (!mt6991) try { holdShareStateAtSource() } catch (t: Throwable) { m.log(android.util.Log.ERROR, Module.TAG, "share-state hook failed", t) }
+        if (!mt6991) try { keepSessionAlive() } catch (t: Throwable) { m.log(android.util.Log.ERROR, Module.TAG, "session keeper failed", t) }
     }
 
     @Volatile private var wantDiscover = false
@@ -735,7 +737,7 @@ object Island {
     }
 
     private fun setupCards(loader: ClassLoader, bridge: DexKitBridge?) {
-        try { hookShareStateCorrection(loader, bridge) } catch (t: Throwable) {
+        if (!mt6991) try { hookShareStateCorrection(loader, bridge) } catch (t: Throwable) {
             module.log(android.util.Log.WARN, Module.TAG, "share-state correction hook failed", t)
         }
         try {
@@ -1069,6 +1071,7 @@ object Island {
     private val receiveLock = Any()
 
     private fun presentCard(i: Incoming, count: Int) = synchronized(receiveLock) {
+        if (nativeReceiving()) return@synchronized
         if (receiveCards.remember(i.id, SystemClock.elapsedRealtime())) {
             try {
                 keepSession(ASK_HOLD_MS)

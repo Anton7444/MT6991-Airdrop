@@ -39,8 +39,13 @@ class ReceiveModeTest {
         assertEquals(null, ReceivePolicy.parse(null))
     }
 
-    @Test fun oneplusShareChoiceMapsBothWays() {
-        for (m in ReceiveMode.entries) assertEquals(m, ReceivePolicy.fromShareValue(ReceivePolicy.shareValue(m)))
+    @Test fun onlyNewShareChoicesChangeAirDrop() {
+        assertEquals(null, ReceivePolicy.followChange(-1, 1))
+        assertEquals(null, ReceivePolicy.followChange(1, 1))
+        assertEquals(ReceiveMode.Off, ReceivePolicy.followChange(1, 0))
+        assertEquals(ReceiveMode.Everyone, ReceivePolicy.followChange(0, 1))
+        assertEquals(ReceiveMode.ContactsOnly, ReceivePolicy.followChange(2, 2, force = true))
+        assertEquals(null, ReceivePolicy.followChange(1, -1))
         assertEquals(ReceiveMode.ContactsOnly, ReceivePolicy.fromShareValue(2))
         assertEquals(null, ReceivePolicy.fromShareValue(-1))
     }

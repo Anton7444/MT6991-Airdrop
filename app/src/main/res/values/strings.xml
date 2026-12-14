@@ -229,7 +229,7 @@
     <string name="log_clear">Clear log</string>
     <string name="log_cleared">Log cleared</string>
     <string name="follow_share">Follow OnePlus Share receive mode</string>
-    <string name="follow_share_on">Changes in either app update both receive modes.</string>
+    <string name="follow_share_on">AirDrop follows changes in OnePlus Share. Changing AirDrop leaves OnePlus Share unchanged.</string>
     <string name="follow_share_off">AirDrop keeps its own receive mode. Turning sync back on adopts the OnePlus Share mode.</string>
     <string name="follow_share_upgrade">Install or reinstall the AirDrop service to control the two modes independently.</string>
 </resources>

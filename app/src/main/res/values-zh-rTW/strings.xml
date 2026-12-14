@@ -229,7 +229,7 @@
     <string name="log_clear">清除記錄</string>
     <string name="log_cleared">已清除記錄</string>
     <string name="follow_share">跟隨 OnePlus Share 接收模式</string>
-    <string name="follow_share_on">在任一 App 變更接收模式，另一邊也會同步。</string>
+    <string name="follow_share_on">AirDrop 會跟隨 OnePlus Share 的變更。調整 AirDrop 不會改變 OnePlus Share 的接收模式。</string>
     <string name="follow_share_off">AirDrop 會保留自己的接收模式。重新開啟同步時，會套用 OnePlus Share 目前的模式。</string>
     <string name="follow_share_upgrade">請安裝或重新安裝 AirDrop 服務，才能分別設定兩邊的接收模式。</string>
 </resources>

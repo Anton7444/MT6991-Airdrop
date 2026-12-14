@@ -78,17 +78,12 @@ object RadioInstaller {
      * An older or borrowed service still reads "oshare_state". Shell: sets K.
      */
     private const val LIVE_KEY_SH =
-        "K=oshare_state; grep -q airdrop_live $DIR/bin/owly-watch.sh 2>/dev/null && K=airdrop_live; "
+        "K=airdrop_live; if grep -q oshare_state $DIR/bin/owly-watch.sh 2>/dev/null && ! grep -q airdrop_live $DIR/bin/owly-watch.sh 2>/dev/null; then K=oshare_state; fi; "
 
     const val LIVE_KEY = "airdrop_live"
 
     /** Whether the installed service reads [LIVE_KEY], so OnePlus Share's setting is free to follow. */
-    fun usesLiveKey(): Boolean = su(LIVE_KEY_SH + "echo \$K", 10).trim() == LIVE_KEY
-
-    /** OnePlus Share's own receive choice: 0 off, 1 everyone (its ten minutes), 2 contacts only. */
-    fun setShareSetting(v: Int) {
-        suDetached("settings put system oshare_state $v")
-    }
+    fun usesLiveKey(): Boolean = su("grep -q airdrop_live $DIR/bin/owly-watch.sh 2>/dev/null && echo $LIVE_KEY", 10).trim() == LIVE_KEY
 
     /** Restarts the AirDrop session the way turning AirDrop off and on does: 1 -> 0 -> 1. */
     fun cycleShareState() {

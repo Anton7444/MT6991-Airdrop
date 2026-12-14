@@ -47,7 +47,7 @@ object SharePanel {
         val id = app.resources.getIdentifier(name, "string", app.packageName)
         if (id == 0) fallback else if (args.isEmpty()) app.getString(id) else app.getString(id, *args)
     }.getOrDefault(fallback)
-    private val outgoing = HashMap<String, File>()
+    private val outgoing = java.util.concurrent.ConcurrentHashMap<String, File>()
     private val preparing = HashMap<String, SendPreparation>() // main thread only
     private val adapters = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
     @Volatile private var ready = false
@@ -168,8 +168,8 @@ object SharePanel {
         })
         m.hook(list).intercept(XposedInterface.Hooker { chain ->
             val result = chain.proceed()
-            if (Island.nativeReceiving()) return@Hooker result
-            val original = result as? List<*> ?: emptyList<Any>()
+            if (Island.nativeReceiving() || (!scanning && outgoing.isEmpty()) || synchronized(peers) { peers.isEmpty() }) return@Hooker result
+            val original = result as? List<*> ?: return@Hooker result
             ArrayList(original.filterNotNull().filterNot { key(it).startsWith(PREFIX) }).apply { synchronized(peers) { addAll(peers.values) } }
         })
         m.hook(get).intercept(XposedInterface.Hooker { chain -> synchronized(peers) { peers[chain.getArg(0) as? String] } ?: chain.proceed() })

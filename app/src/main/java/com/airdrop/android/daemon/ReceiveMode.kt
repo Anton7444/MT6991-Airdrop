@@ -36,12 +36,8 @@ internal object ReceivePolicy {
 
     fun syncShare(enabled: Boolean, independentRadio: Boolean) = enabled && independentRadio
 
-    /** OnePlus Share's own receive choice (system oshare_state) for a mode: 0 off, 1 everyone, 2 contacts only. */
-    fun shareValue(mode: ReceiveMode): Int = when (mode) {
-        ReceiveMode.Off -> 0
-        ReceiveMode.Everyone -> 1
-        ReceiveMode.ContactsOnly -> 2
-    }
+    fun followChange(previous: Int, current: Int, force: Boolean = false): ReceiveMode? =
+        if (!force && (previous == current || previous == -1)) null else fromShareValue(current)
 
     /** The mode OnePlus Share's choice stands for; null for a value it does not use. */
     fun fromShareValue(v: Int): ReceiveMode? = when (v) {

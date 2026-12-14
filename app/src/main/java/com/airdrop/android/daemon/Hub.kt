@@ -95,7 +95,6 @@ object Hub {
             DiagLog.i(TAG, "LSPosed: module known=${info.known} enabled=${info.enabled} scoped=${info.scoped}; granting")
             if (RadioInstaller.grantLsposed(ctx)) {
                 info = RadioInstaller.lsposed(ctx)
-                if (info.known && info.enabled && info.scoped) { markModuleLoaded(); RadioInstaller.restartShareApp() }
             }
         }
         _lsposed.value = info
@@ -110,7 +109,8 @@ object Hub {
     private fun reloadModuleAfterUpdate() {
         val version = com.airdrop.android.BuildConfig.VERSION_CODE
         if (moduleLoadedPrefs().getInt("module_loaded_for", -1) == version) return
-        if (_outgoing.value.values.any { it.active } || _incoming.value.any { it.state == ReceiveState.Receiving }) return
+        if (nativeReceiving() || panelSearching) return
+        if (_outgoing.value.values.any { it.active } || _incoming.value.any { it.state == ReceiveState.Receiving || it.state == ReceiveState.Asking }) return
         DiagLog.i(TAG, "restarting the share app so it loads the module of this version ($version)")
         markModuleLoaded()
         RadioInstaller.restartShareApp()
@@ -261,15 +261,10 @@ object Hub {
         if (_followShare.value == enabled) return
         _followShare.value = enabled
         prefs.edit().putBoolean(FOLLOW_ENABLED_KEY, enabled).apply()
-        mirroredShare = -1
-        mirroredAt = 0L
         if (enabled && liveKey) {
-            prefs.edit().putBoolean(SHARE_FOLLOW_KEY, true).apply()
-            followShareSetting()
+            followShareSetting(force = true)
         }
     }
-    @Volatile private var mirroredShare = -1
-    @Volatile private var mirroredAt = 0L
     @Volatile private var busyMarkedAt = 0L
     private val _idleFast = MutableStateFlow(false)
     /** Keep AirDrop on the shared 5 GHz channel while idle: faster receiving, slower Wi-Fi. */
@@ -291,12 +286,11 @@ object Hub {
         checkHealthNow() // restarts the receive filter in the new mode
     }
 
-    private fun storeReceiveMode(mode: ReceiveMode, until: Long, mirror: Boolean = true) {
+    private fun storeReceiveMode(mode: ReceiveMode, until: Long) {
         _receiveMode.value = mode
         _everyoneUntil.value = until
         prefs.edit().putString(MODE_KEY, mode.name).putLong(EVERYONE_UNTIL_KEY, until).apply()
         AppleIdentity.setContactsOnly(mode != ReceiveMode.Everyone)
-        if (mirror) mirrorShareSetting(mode)
     }
 
     // ---- OnePlus Share's own receive choice (system oshare_state)
@@ -304,32 +298,24 @@ object Hub {
     private fun shareSetting(): Int =
         runCatching { Settings.System.getInt(ctx.contentResolver, SHARE_STATE_KEY, -1) }.getOrDefault(-1)
 
-    /** Shows this app's mode in OnePlus Share's setting, so both say the same. */
-    private fun mirrorShareSetting(mode: ReceiveMode) {
-        if (!shareSyncActive()) return
-        val v = ReceivePolicy.shareValue(mode)
-        if (shareSetting() == v) return
-        mirroredShare = v
-        mirroredAt = android.os.SystemClock.elapsedRealtime()
-        Thread({ if (shareSyncActive() && mirroredShare == v) RadioInstaller.setShareSetting(v) }, "airdrop-share-setting").start()
-    }
-
     /** OnePlus Share's setting changed (its settings page, its tile, or its own ten minutes running out). */
-    @Synchronized private fun followShareSetting() {
+    // Only consume changes from Share. AirDrop selections and timeouts are local.
+    @Synchronized private fun followShareSetting(force: Boolean = false) {
         if (!shareSyncActive() || nativeReceiving()) return
         val v = shareSetting()
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (v == mirroredShare && now - mirroredAt < 15_000L) return // our own write coming back
-        val mode = ReceivePolicy.fromShareValue(v) ?: return
+        val previous = prefs.getInt(LAST_SHARE_KEY, -1)
+        if (ReceivePolicy.fromShareValue(v) == null) return
+        prefs.edit().putInt(LAST_SHARE_KEY, v).apply()
+        val mode = ReceivePolicy.followChange(previous, v, force) ?: return
         if (mode == _receiveMode.value) return
         DiagLog.i(TAG, "OnePlus Share's receive setting is now $mode; following it")
         val until = if (mode == ReceiveMode.Everyone) System.currentTimeMillis() + ReceivePolicy.EVERYONE_MS else 0L
-        storeReceiveMode(mode, until, mirror = false)
+        storeReceiveMode(mode, until)
         syncRadio()
         checkHealthNow()
     }
 
-    /** Learns which setting the installed service reads; the first time it is airdrop_live, the two are joined. */
+    /** The first observed Share mode is a baseline, not a user change. */
     private fun refreshLiveKey() {
         val now = runCatching { RadioInstaller.usesLiveKey() }.getOrDefault(false)
         if (now == liveKey) return
@@ -338,16 +324,7 @@ object Hub {
         if (runCatching { Settings.System.getString(ctx.contentResolver, RadioInstaller.LIVE_KEY) }.getOrNull() == null) {
             RadioInstaller.setAirDropMode(_airdrop.value)
         }
-        if (!_followShare.value) return
-        if (prefs.getBoolean(SHARE_FOLLOW_KEY, false)) {
-            // Set in OnePlus Share while this app was not running.
-            followShareSetting()
-        } else {
-            // First run with the new service: oshare_state still holds the 1 written for the radio.
-            prefs.edit().putBoolean(SHARE_FOLLOW_KEY, true).apply()
-            mirrorShareSetting(_receiveMode.value)
-        }
-        DiagLog.i(TAG, "OnePlus Share's receive setting and this app's mode now follow each other")
+        followShareSetting()
     }
 
     /** Turns the radio on or off to match the receive mode and any send in progress. */
@@ -781,7 +758,7 @@ object Hub {
     private const val WATCH_POLL_MS = 2_000L
     private const val IDLE_FAST_KEY = "idle_5ghz"
     private const val FOLLOW_ENABLED_KEY = "follow_share_enabled"
-    private const val SHARE_FOLLOW_KEY = "share_follow"
+    private const val LAST_SHARE_KEY = "last_observed_share_mode"
     private const val LATE_EVENT_MS = 3_000L
     private const val INCOMING_ASK_MS = 5 * 60_000L
 
