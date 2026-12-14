@@ -1,5 +1,6 @@
 """Offline tests. Never invoke privileged scripts or load radio modules."""
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import subprocess
 from zipfile import ZipFile
 from measure import download_mbps
@@ -14,13 +15,27 @@ with ZipFile(radio.parent / "assets/radio-mt6991.zip") as archive:
         assert archive.read(name) == (radio / Path(name).name).read_bytes(), name
     from struct import unpack_from
     mov = lambda reg, ch: (0x52800000 | reg | (ch << 5)).to_bytes(4, "little")
-    for channel in (6, 44):
-        profile = archive.read(f"profiles/{channel}/owly")
-        assert profile[0x66068:0x6606C] == profile[0xD0308:0xD030C] == mov(0, channel), f"profile {channel}"
-        assert profile[0x66238:0x6623C] == profile[0x11F208:0x11F20C] == mov(4, channel), f"profile {channel}"
-        assert archive.read(f"profiles/{channel}/owly_coex.ko") == archive.read("owly_coex.ko")
+    # Run only the unprivileged reconstruction step, isolated in a temporary directory.
+    installer = (radio / "install.sh").read_text()
+    restore = installer.split("# Restore channel profiles", 1)[1].split("\n", 1)[1].split("# End profile restoration")[0]
+    daemons = [archive.read("owly")]
+    with TemporaryDirectory() as stage:
+        archive.extractall(stage)
+        subprocess.run(["sh", "-ec", 'STAGE=$1\n' + restore, "test", stage], check=True, capture_output=True)
+        for channel in (6, 44):
+            folder = Path(stage) / "profiles" / str(channel)
+            profile = (folder / "owly").read_bytes()
+            expected = bytearray(daemons[0])
+            for offset in (0x66068, 0xD0308, 0x11F038):
+                expected[offset:offset+4] = mov(0, channel)
+                expected[offset+464:offset+468] = mov(4, channel)
+            assert profile == expected, f"profile {channel}"
+            assert (folder / "owly_coex.ko").read_bytes() == archive.read("owly_coex.ko")
+            daemons.append(profile)
     assert not any(n.startswith("profiles/48/") for n in archive.namelist()), "no 48 profile"
-    for daemon in (archive.read("owly"), archive.read("profiles/6/owly"), archive.read("profiles/44/owly")):
+    for daemon in daemons:
+        assert daemon[0x4B8644:0x4B8648].hex() == "14008052", "stored-archive patch"
+        assert daemon[0x49968C:0x499690].hex() == "3ffd3f71", "linked-entry patch"
         # An iPhone answers /Ask only after its owner taps Accept (see patient_ask).
         assert unpack_from("<QQ", daemon, 0x648480) == (16, 120), "ask timeout"
         # Gallery files go out through links into shared storage (see shared_storage_outbox).

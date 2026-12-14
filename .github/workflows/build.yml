@@ -42,11 +42,7 @@ jobs:
           prop = z.read("module.prop").decode()
           got = re.search(r"^version=(.+)$", prop, re.M).group(1)
           assert got == want, f"module.prop version {got} != radio source version {want}"
-          for name in ("owly", "profiles/6/owly", "profiles/44/owly"):
-              site = z.read(name)[0x4B8644:0x4B8648].hex()
-              assert site == "14008052", f"{name}: stored-archive patch missing ({site})"
-              link = z.read(name)[0x49968C:0x499690].hex()
-              assert link == "3ffd3f71", f"{name}: linked-entry patch missing ({link})"
+          # check_radio.py verifies the archive patches on all three restored daemons.
           for name in ("bin/owly-watch.sh", "bin/speed-watch.sh", "bin/stack.sh", "bin/remove.sh", "bin/channel.sh", "service.sh"):
               src = name.split("/")[-1]
               assert z.read(name) == open(f"app/src/main/radio/{src}", "rb").read(), f"{name} is stale; rerun package-mt6991.py"
@@ -81,12 +77,12 @@ jobs:
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 
-      - name: Build debug APK
-        run: ./gradlew --no-daemon assembleDebug
+      - name: Build unsigned release APK
+        run: ./gradlew --no-daemon assembleRelease
 
       - name: Verify packaged identity helper
         run: |
-          unzip -p app/build/outputs/apk/debug/app-debug.apk lib/arm64-v8a/libairid.so | cmp - app/src/main/jniLibs/arm64-v8a/libairid.so
+          unzip -p app/build/outputs/apk/release/app-release-unsigned.apk lib/arm64-v8a/libairid.so | cmp - app/src/main/jniLibs/arm64-v8a/libairid.so
 
       - name: Upload test reports
         if: failure()
@@ -99,5 +95,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MT6991-Airdrop-${{ github.sha }}
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error

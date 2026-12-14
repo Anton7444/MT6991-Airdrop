@@ -1,6 +1,15 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <group android:scaleX="0.62" android:scaleY="0.62" android:pivotX="54" android:pivotY="54">
-        <path android:fillColor="#FFFFFF" android:pathData="M54,22 L54,22 C36,22 24,36 24,50 C24,64 36,76 54,76 C72,76 84,64 84,50 C84,36 72,22 54,22 Z M54,32 C66,32 74,40 74,50 C74,60 66,66 54,66 C42,66 34,60 34,50 C34,40 42,32 54,32 Z"/>
-        <path android:fillColor="#FFFFFF" android:pathData="M54,42 L64,54 L58,54 L58,80 L50,80 L50,54 L44,54 Z"/>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.05625" android:scaleY="0.05625"
+        android:translateX="18.225" android:translateY="18">
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M318,1083 C180,986 91,836 91,655 C91,353 335,111 636,111 C937,111 1180,353 1180,655 C1180,836 1094,987 959,1087 Q948,1095 939,1085 L917,1060 Q909,1049 920,1040 C1040,949 1116,814 1116,655 C1116,391 900,178 636,178 C372,178 155,391 155,655 C155,814 234,950 357,1037 Q368,1045 359,1057 L337,1082 Q329,1091 318,1083 Z"/>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M403,983 C304,909 241,800 241,670 C241,453 418,278 636,278 C855,278 1032,453 1032,670 C1032,800 971,912 870,989 Q859,997 850,986 L832,964 Q824,953 835,944 C918,881 968,783 968,670 C968,491 820,345 636,345 C453,345 305,491 305,670 C305,782 355,876 440,939 Q451,948 442,959 L422,982 Q414,991 403,983 Z"/>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M484,884 C426,840 392,776 392,699 C392,561 501,451 636,451 C771,451 879,561 879,699 C879,776 846,841 789,888 Q778,896 769,886 L748,861 Q740,850 751,841 C791,807 813,759 813,699 C813,602 734,524 636,524 C538,524 459,602 459,699 C459,757 482,805 523,838 Q534,846 526,858 L505,882 Q496,892 484,884 Z"/>
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M636,638 C677,638 710,672 710,713 C710,755 677,788 636,788 C595,788 562,755 562,713 C562,672 595,638 636,638 Z"/>
     </group>
 </vector>

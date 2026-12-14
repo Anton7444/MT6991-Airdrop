@@ -189,6 +189,23 @@ airdrop_connection_open() {
         /proc/net/tcp6 /proc/net/tcp 2>/dev/null
 }
 
+# Only probe on fresh radio traffic while receiving is enabled. The app and Share
+# can both be cached, in which case neither socket reader wakes the other.
+receive_probe_at=0
+receive_wake_at=0
+wake_receivers() {
+    [ $((t - receive_wake_at)) -ge 30 ] || return 0
+    [ $((t - receive_probe_at)) -ge 6 ] || return 0
+    receive_probe_at=$t
+    airdrop_connection_open || return 0
+    receive_wake_at=$t
+    (
+        am start-foreground-service --user 0 -n "$APP/com.airdrop.android.KeepAliveService" >/dev/null 2>&1 ||
+            log "could not wake AirDrop receive service"
+        content query --user 0 --uri content://com.coloros.oshare.androidx-startup/airdrop >/dev/null 2>&1
+    ) </dev/null &
+}
+
 rx_param() { cat "/sys/module/wonder/parameters/opairshare_$1" 2>/dev/null || echo 0; }
 rx_summary() { echo "entry=$(rx_param rx_entry) delivered=$(rx_param rx_delivered) wonder_rx=$(rx_param wonder_rx) invalid=$(rx_param wonder_rx_invalid) nodrv=$(rx_param rx_nodrv)"; }
 files() { ls /sys/class/net 2>/dev/null | grep -E 'wonder0|awdl0|wondertap0' | tr '\n' ' '; }
@@ -341,6 +358,7 @@ while true; do
     rx_delta=""
     [ -n "$last_rx" ] && [ "$rx_seen" != "$last_rx" ] && rx_delta=1
     last_rx=$rx_seen
+    [ -z "$rx_delta" ] || wake_receivers
 
     force=""
     if [ -f "$S/restart-request" ]; then rm -f "$S/restart-request"; force=1; fi

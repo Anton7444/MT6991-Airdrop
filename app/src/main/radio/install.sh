@@ -86,7 +86,24 @@ mkdir "$STAGE" || exit 1
 unzip -oq "$ZIP" -d "$STAGE" || exit 1
 [ -f "$STAGE/module.prop" ] && [ -f "$STAGE/service.sh" ] && [ -f "$STAGE/bin/stack.sh" ] && [ -f "$STAGE/bin/channel.sh" ] && [ -f "$STAGE/owly" ] || exit 1
 chmod 755 "$STAGE/owly" "$STAGE/service.sh" "$STAGE/bin/"* || exit 1
-chmod 755 "$STAGE/profiles/"*/owly 2>/dev/null
+# Restore channel profiles before touching the running installation.
+(
+    cd "$STAGE" || exit 1
+    for profile in profiles/6 profiles/44; do
+        cp owly "$profile/owly" && cp owly_coex.ko "$profile/owly_coex.ko" || exit 1
+        for block in "$profile"/*.block; do
+            index=${block##*/}
+            index=${index%.block}
+            case "$index" in ''|*[!0-9]*) exit 1 ;; esac
+            dd if="$block" of="$profile/owly" bs=4096 seek="$index" conv=notrunc || exit 1
+        done
+        actual=$(sha256sum "$profile/owly") || exit 1
+        [ "${actual%% *}" = "$(cat "$profile/owly.sha256")" ] || exit 1
+        chmod 755 "$profile/owly" || exit 1
+        rm "$profile"/*.block "$profile/owly.sha256" || exit 1
+    done
+) || exit 1
+# End profile restoration
 sed -i "s/^country = .*/country = \"$COUNTRY\"/" "$STAGE/etc/radio.toml" || exit 1
 printf '%s\n' "$ORIGINAL" > "$STAGE/share-original" || exit 1
 printf '%s\n' com.owly.android > "$STAGE/.airdrop-owned" || exit 1

@@ -361,7 +361,7 @@ object Hub {
         }
         policyScope.launch {
             combine(_incoming, _outgoing) { inc, out ->
-                inc.any { it.state == ReceiveState.Receiving } || out.values.any { it.active }
+                inc.any { it.state == ReceiveState.Asking || it.state == ReceiveState.Receiving } || out.values.any { it.active }
             }.distinctUntilChanged().collectLatest { busy ->
                 if (busy) keepTransferAwake()
             }
@@ -658,6 +658,40 @@ object Hub {
 
     private class RecvWatch(@Volatile var lastActivityAt: Long, @Volatile var retried: Boolean = false)
     private val recvWatches = ConcurrentHashMap<Long, RecvWatch>()
+    private val cardWaits = ConcurrentHashMap<Long, Long>()
+
+    // A ping alone cannot replay the Ask to a process that missed it before reconnecting.
+    private fun deliverCard(offer: Incoming, started: Long) {
+        val id = offer.id
+        cardWaits[id] = started
+        fun pending() = cardWaits[id] == started && askedAt[id] == started &&
+            !hasEnded(id) && receivingNow() && _airdrop.value &&
+            _incoming.value.any { it.id == id && it.state == ReceiveState.Asking }
+        policyScope.launch {
+            try {
+                val payload = offer.cardPayload()
+                for (pause in listOf(0L, 500L, 800L, 1500L, 2500L, 3000L)) {
+                    delay(pause)
+                    if (!pending()) return@launch
+                    if (pause == 500L) {
+                        DiagLog.i(TAG, "no receive card acknowledgement for $id, waking Share")
+                        launch { runCatching { RadioInstaller.wakeShareApp() } }
+                    }
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - started > 10000L) break
+                    runCatching {
+                        askModule(Intent().putExtra("cmd", "receive_card").putExtra("json", payload)
+                            .putExtra("at", now))
+                    }.onFailure { DiagLog.w(TAG, "receive card delivery failed: $it") }
+                }
+                delay(1000)
+                if (pending()) DiagLog.w(TAG, "no Share card acknowledgement for $id, notification retained")
+            } finally {
+                cardWaits.remove(id, started)
+            }
+        }
+    }
+
     private val askedAt = ConcurrentHashMap<Long, Long>()
 
     private const val WATCH_POLL_MS = 2_000L
@@ -1031,7 +1065,7 @@ object Hub {
         // Only the share app's process may answer: the daemon refuses an Answer from this app
         // ("a client may not ask Answer"). The command reaches the module as a foreground broadcast, which
         // is delivered at once and thaws the share app if it was frozen.
-        if (islandSeen()) askModule(Intent().putExtra("cmd", "answer").putExtra("id", id).putExtra("accept", accept))
+        askModule(Intent().putExtra("cmd", "answer").putExtra("id", id).putExtra("accept", accept))
         if (!islandSeen() || retry) client.send(Cmd.answer(id, accept))
     }
 
@@ -1478,6 +1512,10 @@ object Hub {
                 }
                 return
             }
+            if (o.optString("ev") == "card_ready") {
+                cardWaits.remove(o.getLong("id"))
+                return
+            }
             if (o.optString("ev") == "pong") return
             if (o.optString("ev") == "search") {
                 panelSearching = o.optBoolean("on")
@@ -1693,11 +1731,10 @@ object Hub {
                 }
                 // The second copy of a request must not put an accepted transfer back to "asking".
                 if (_incoming.value.any { it.id == e.incoming.id && it.state != ReceiveState.Asking }) return
-                // Heard here first: the share app may be frozen with the same request sitting unread in its
-                // socket. Wake it now so the system card comes up together with this notification.
-                if (!relayed && askedAt[e.incoming.id] == null) pingModule()
-                askedAt.putIfAbsent(e.incoming.id, android.os.SystemClock.elapsedRealtime())
+                val started = android.os.SystemClock.elapsedRealtime()
+                val first = askedAt.putIfAbsent(e.incoming.id, started) == null
                 _incoming.update { listOf(e.incoming) + it.filterNot { i -> i.id == e.incoming.id } }
+                if (first) deliverCard(e.incoming, started)
                 Notifier.ask(e.incoming)
             }
             is Event.Receiving -> synchronized(this) {

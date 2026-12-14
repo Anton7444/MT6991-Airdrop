@@ -41,6 +41,7 @@ object Island {
 
     private lateinit var module: Module
     private lateinit var app: Application
+    private val receiveCards = com.airdrop.android.daemon.ReceiveCards()
     private val live = ConcurrentHashMap<Long, Incoming>()
     @Volatile private var current: Long = -1
     @Volatile private var lastPercent = -1
@@ -193,7 +194,7 @@ object Island {
         } catch (t: Throwable) {
             m.log(android.util.Log.ERROR, Module.TAG, "card setup failed", t)
         }
-        client = DaemonClient(onConnected = ::onDaemonConnection, onEvent = { onEvent(it, false) }, onRaw = ::relay)
+        client = DaemonClient(onConnected = ::onDaemonConnection, onEvent = { onEvent(it, false) }, onRaw = ::relay, detectStall = true)
         client.start()
         if (bridge != null) runCatching { observeNativeReceive(loader, bridge) }
             .onFailure { module.log(android.util.Log.WARN, Module.TAG, "Native receive observer unavailable", it) }
@@ -487,9 +488,20 @@ object Island {
                         preparing.remove(it)?.cancel()
                         client.send(Cmd.cancel(it))
                     }
+                    "receive_card" -> {
+                        val age = SystemClock.elapsedRealtime() - i.getLongExtra("at", -10000L)
+                        if (age !in 0L..2000L) return
+                        runCatching {
+                            val json = org.json.JSONObject(i.getStringExtra("json") ?: return)
+                            val offer = com.airdrop.android.daemon.parseEvent(json) as Event.IncomingAsk
+                            client.send(Cmd.status(), ttlMs = 0)
+                            presentCard(offer.incoming, json.getInt("count"))
+                        }.onFailure { module.log(android.util.Log.WARN, Module.TAG, "receive card failed", it) }
+                    }
                     "send" -> handleSend(i)
                     "answer" -> {
                         val id = i.getLongExtra("id", -1)
+                        receiveCards.remember(id, SystemClock.elapsedRealtime())
                         val yes = i.getBooleanExtra("accept", false)
                         module.log(android.util.Log.INFO, Module.TAG, "answering the daemon for id=$id accept=$yes", null)
                         client.send(Cmd.answer(id, yes), ttlMs = 15_000L) {
@@ -642,7 +654,7 @@ object Island {
 
     private val RELAYED = setOf(
         "native_receive",
-        "peers", "transfer", "incoming", "receiving", "received", "urls", "withdrawn", "failed", "show", "wake", "send_wake", "pong", "search",
+        "peers", "transfer", "incoming", "receiving", "received", "urls", "withdrawn", "failed", "show", "wake", "send_wake", "pong", "search", "card_ready",
         "identity_send", "identity_cancel", "stream_send",
     )
 
@@ -961,19 +973,19 @@ object Island {
             val o = raw.out
             Event.Transfer(o.copy(sent = WireProgress.sent(o.mac, o.active, o.state == SendState.Sending, o.sent, o.total)))
         } else raw
+        val closed = when (e) {
+            is Event.Receiving -> e.id
+            is Event.Received -> e.id
+            is Event.UrlsReceived -> e.id
+            is Event.Withdrawn -> e.id
+            is Event.Failed -> e.id
+            else -> null
+        }
+        if (closed != null) receiveCards.remember(closed, SystemClock.elapsedRealtime())
         SharePanel.onEvent(e)
         try {
             when (e) {
-                is Event.IncomingAsk -> {
-                    keepSession(ASK_HOLD_MS)
-                    val inc = e.incoming
-                    live[inc.id] = inc
-                    current = inc.id
-                    lastPercent = -1
-                    val c = card
-                    if (c != null) askCard(c, inc) else show(askIntent(inc))
-                    module.log(android.util.Log.INFO, Module.TAG, "incoming from ${com.airdrop.android.daemon.Redact.name(inc.from)}; live card raised", null)
-                }
+                is Event.IncomingAsk -> presentCard(e.incoming, e.incoming.count)
                 is Event.Receiving -> {
                     if (e.received > 0) keepSession(TRANSFER_HOLD_MS)
                     val i = live[e.id] ?: return
@@ -1046,30 +1058,51 @@ object Island {
         }
     }
 
-    private fun askCard(c: LiveCard, i: Incoming) {
+    private val receiveLock = Any()
+
+    private fun presentCard(i: Incoming, count: Int) = synchronized(receiveLock) {
+        if (receiveCards.remember(i.id, SystemClock.elapsedRealtime())) {
+            try {
+                keepSession(ASK_HOLD_MS)
+                live[i.id] = i
+                current = i.id
+                lastPercent = -1
+                val c = card
+                if (c != null) askCard(c, i, count) else show(askIntent(i, count))
+            } catch (t: Throwable) {
+                receiveCards.retry(i.id)
+                live.remove(i.id)
+                if (current == i.id) current = -1
+                throw t
+            }
+        }
+        relay(org.json.JSONObject().put("ev", "card_ready").put("id", i.id).toString())
+    }
+
+    private fun askCard(c: LiveCard, i: Incoming, count: Int) {
         val names = i.fileNames + i.urls
         val ext = { n: String -> n.substringAfterLast('.', "").lowercase() }
         val images = names.count { ext(it) in setOf("jpg", "jpeg", "png", "heic", "heif", "gif", "webp") }
         val videos = names.count { ext(it) in setOf("mov", "mp4", "m4v", "mkv") }
         val kind = when { images > 0 && images == names.size -> "image"; videos > 0 && videos == names.size -> "video"; else -> "" }
         try {
-            c.ask(i.from, i.model, i.count, kind, images, videos) {
+            c.ask(i.from, i.model, count, kind, images, videos) {
                 if (live.remove(i.id) != null) { client.send(Cmd.answer(i.id, false)); if (current == i.id) current = -1 }
             }
             c.show(app)
             module.log(android.util.Log.INFO, Module.TAG, "raised the live card for ${com.airdrop.android.daemon.Redact.name(i.from)}", null)
         } catch (t: Throwable) {
             module.log(android.util.Log.WARN, Module.TAG, "live card unavailable, using the dialog", t)
-            show(askIntent(i))
+            show(askIntent(i, count))
         }
     }
 
-    private fun askIntent(i: Incoming) = stateIntent(S_ASK)
+    private fun askIntent(i: Incoming, count: Int) = stateIntent(S_ASK)
         .putExtra("key_sender_name", i.from)
         .putExtra("key_sender_sub_name", i.model)
         .putExtra("key_sender_is_ios", true)
-        .putExtra("key_data_name", i.singleName ?: itemsLabel(i.count))
-        .putExtra("key_data_num", i.count)
+        .putExtra("key_data_name", i.singleName ?: itemsLabel(count))
+        .putExtra("key_data_num", count)
         .putExtra("key_data_size", android.text.format.Formatter.formatFileSize(app, i.total))
         .putExtra("key_mime_type", mimeOf(i.fileNames.firstOrNull() ?: if (i.urls.isNotEmpty()) "x.url" else ""))
 

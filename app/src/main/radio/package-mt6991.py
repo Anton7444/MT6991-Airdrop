@@ -187,8 +187,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.36-mt6991",
-        "versionCode=136",
+        "version=1.0.37-mt6991",
+        "versionCode=137",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -272,8 +272,14 @@ def main() -> None:
                 info.external_attr = 0o755 << 16
                 new.writestr(info, (source / script).read_bytes(), compress_type=ZIP_DEFLATED)
             for channel in PROFILE_CHANNELS:
-                new.writestr(ZipInfo(f"profiles/{channel}/owly"), channel_daemon(daemon, channel), compress_type=ZIP_DEFLATED)
-                new.writestr(ZipInfo(f"profiles/{channel}/owly_coex.ko"), old.read("owly_coex.ko"), compress_type=ZIP_DEFLATED)
+                # Store only changed 4 KiB blocks. install.sh restores and verifies the full file.
+                profile = channel_daemon(daemon, channel)
+                prefix = f"profiles/{channel}/"
+                for offset in range(0, len(profile), 4096):
+                    block = profile[offset:offset + 4096]
+                    if block != daemon[offset:offset + 4096]:
+                        new.writestr(ZipInfo(prefix + f"{offset // 4096}.block"), block, compress_type=ZIP_DEFLATED)
+                new.writestr(ZipInfo(prefix + "owly.sha256"), hashlib.sha256(profile).hexdigest() + "\n")
         with ZipFile(staged) as check:
             damaged = check.testzip()
             if damaged:
