@@ -35,6 +35,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -61,6 +62,7 @@ import com.airdrop.android.daemon.Hub
 import com.airdrop.android.daemon.Incoming
 import com.airdrop.android.daemon.Outgoing
 import com.airdrop.android.daemon.RadioInstaller
+import com.airdrop.android.daemon.ReceiveMode
 import com.airdrop.android.daemon.ReceiveState
 import com.airdrop.android.daemon.SendState
 
@@ -100,7 +102,10 @@ fun RadarHero(
     connected: Boolean,
     status: Event.Status,
     enabled: Boolean,
-    onToggle: (Boolean) -> Unit,
+    mode: ReceiveMode,
+    everyoneLeftMs: Long,
+    identity: Boolean,
+    onMode: (ReceiveMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -165,6 +170,7 @@ fun RadarHero(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         when {
+                            !enabled && mode == ReceiveMode.ContactsOnly -> stringResource(R.string.hero_contacts_off)
                             !enabled -> stringResource(R.string.hero_off)
                             status.failed -> stringResource(R.string.hero_failed)
                             !connected -> stringResource(R.string.hero_noradio)
@@ -176,9 +182,14 @@ fun RadarHero(
                     )
                     Text(
                         when {
+                            !enabled && mode == ReceiveMode.ContactsOnly && !identity -> stringResource(R.string.hero_contacts_noid_sub)
                             !enabled -> stringResource(R.string.hero_off_sub)
                             status.failed -> stringResource(R.string.hero_failed_sub, status.error.ifBlank { "-" })
                             !connected -> stringResource(R.string.hero_noradio_sub)
+                            status.on && mode == ReceiveMode.Everyone && everyoneLeftMs > 0 ->
+                                stringResource(R.string.hero_everyone_sub, status.name.ifBlank { Build.MODEL }, ((everyoneLeftMs + 59_999) / 60_000).toInt())
+                            status.on && mode == ReceiveMode.ContactsOnly -> stringResource(R.string.hero_contacts_sub, status.name.ifBlank { Build.MODEL })
+                            status.on && mode == ReceiveMode.Off -> stringResource(R.string.hero_sending_sub)
                             status.on -> stringResource(R.string.hero_on_sub, status.name.ifBlank { Build.MODEL })
                             else -> stringResource(R.string.hero_starting_sub)
                         },
@@ -186,18 +197,8 @@ fun RadarHero(
                         color = onHero.copy(alpha = 0.85f),
                     )
                 }
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = onToggle,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = cs.onPrimary,
-                        checkedTrackColor = cs.primary,
-                        uncheckedThumbColor = onHero,
-                        uncheckedTrackColor = onHero.copy(alpha = 0.28f),
-                        uncheckedBorderColor = onHero.copy(alpha = 0.45f),
-                    ),
-                )
             }
+            ReceiveModeRow(mode, onMode)
             if (enabled && connected && status.on) {
                 if (!status.moduleActive) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -383,6 +384,27 @@ fun IncomingCard(
                     Text(stringResource(R.string.dismiss), maxLines = 1)
                 }
             }
+        }
+    }
+}
+
+/** Receiving Off / Contacts Only / Everyone for 10 Minutes, as on an iPhone. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun ReceiveModeRow(mode: ReceiveMode, onMode: (ReceiveMode) -> Unit, modifier: Modifier = Modifier) {
+    val options = listOf(
+        ReceiveMode.Off to R.string.mode_off,
+        ReceiveMode.ContactsOnly to R.string.mode_contacts,
+        ReceiveMode.Everyone to R.string.mode_everyone,
+    )
+    androidx.compose.material3.SingleChoiceSegmentedButtonRow(modifier.fillMaxWidth()) {
+        options.forEachIndexed { i, (m, label) ->
+            SegmentedButton(
+                selected = mode == m,
+                onClick = { onMode(m) },
+                shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, options.size),
+                label = { Text(stringResource(label), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            )
         }
     }
 }

@@ -24,6 +24,7 @@ SEND_MARKER=/data/user/0/com.owly.android/files/fast-send
 PIDFILE="$STATE/speed-watch.pid"
 PIN=$S/rate-fixed
 mkdir -p "$STATE"
+. "$MODDIR/bin/channel.sh"
 
 old=$(cat "$PIDFILE" 2>/dev/null)
 if [ -n "$old" ] && tr '\0' ' ' < "/proc/$old/cmdline" 2>/dev/null | grep -q 'speed-watch.sh'; then
@@ -169,39 +170,49 @@ apply_rate() {
     return 1
 }
 
-# Wide sends (experiment). With /data/adb/owly/wide present, a send on channel
-# 149 widens the radio to 80 MHz (or 40 MHz if the file holds "1") and sends at
-# that width; everything else, and every other channel, stays at 20 MHz, which
-# caps a send near 10 MB/s. Remove the file to go back. Whether the MediaTek side
-# accepts the wider settings shows in speed-watch.log.
+# Wide sends. A send on 44 or 149 widens the radio to 80 MHz, the width Wi-Fi
+# already uses in that block (channel.sh only picks a channel inside Wi-Fi's
+# own block), so neither side retunes. 20 MHz caps a send near 10 MB/s; 80 MHz
+# is what 30-40 MB/s needs. Narrower Wi-Fi (40/20 MHz) limits the send to the
+# same width. /data/adb/owly/wide overrides: 0 = 20 MHz, 1 = 40, 2 = 80.
+# A wide send that collapses falls back to 20 MHz for 10 minutes.
 WIDE=$S/wide
 width=0
 width_checked=0
 confirmed_width=""
+send_bw=2
 width_name() {
     case "$1" in 1) echo 40MHz ;; 2) echo 80MHz ;; *) echo 20MHz ;; esac
 }
-wanted_width() {
-    [ "$mode" = send ] && [ "$chan" = 149 ] && [ "$t" -ge "${width_refused_until:-0}" ] || { echo 0; return; }
-    if [ ! -f "$WIDE" ]; then
-        if [ -n "$marker_fresh" ] && [ "$(cat "$SEND_MARKER" 2>/dev/null)" = wide80 ]; then echo 2; else echo 0; fi
+chan_mhz() { echo $((5000 + 5 * chan)); }
+# The widest send Wi-Fi's block allows, decided once per send.
+allowed_width() {
+    if [ -f "$WIDE" ]; then
+        case "$(tr -d ' \t\r\n' < "$WIDE" 2>/dev/null)" in 0) echo 0 ;; 1) echo 1 ;; *) echo 2 ;; esac
         return
     fi
-    case "$(tr -d ' \t\r\n' < "$WIDE" 2>/dev/null)" in 1) echo 1 ;; *) echo 2 ;; esac
+    set -- $(wifi_link wlan0)
+    case "${1:-}" in
+        5[0-8][0-9][0-9]) ;;
+        *) echo 2; return ;;   # Wi-Fi not on 5 GHz: the 5 GHz radio is ours
+    esac
+    w=${2:-0}
+    if [ "$w" -ge 80 ] || [ "$w" -lt 20 ]; then echo 2; elif [ "$w" -ge 40 ]; then echo 1; else echo 0; fi
 }
-# Refresh cached width only on transitions or on a read-only poll. Some
-# drivers always report 20 MHz even after a successful vendor request.
-# Do not keep retuning those radios. Repair only a confirmed wide -> narrow
-# transition on the same active interface.
+wanted_width() {
+    case "$chan" in 44|149) ;; *) echo 0; return ;; esac
+    [ "$mode" = send ] && [ "$t" -ge "${width_refused_until:-0}" ] || { echo 0; return; }
+    echo "$send_bw"
+}
 read_width() {
     radio_index=$(cat "$NET/wonder0/ifindex" 2>/dev/null)
     [ -n "$radio_index" ] && [ "$radio_index" = "${session%%:*}" ] || return 1
     info=$(iw dev wonder0 info 2>/dev/null) || return 1
     case "$info" in
-        *"channel 149 (5745 MHz), width: 80 MHz"*) observed=2 ;;
-        *"channel 149 (5745 MHz), width: 40 MHz"*) observed=1 ;;
-        *"channel 149 (5745 MHz), width: 20 MHz"*) observed=0 ;;
-        *"channel 149 (5745 MHz)"*) observed=unknown ;;
+        *"channel $chan ($(chan_mhz) MHz), width: 80 MHz"*) observed=2 ;;
+        *"channel $chan ($(chan_mhz) MHz), width: 40 MHz"*) observed=1 ;;
+        *"channel $chan ($(chan_mhz) MHz), width: 20 MHz"*) observed=0 ;;
+        *"channel $chan ($(chan_mhz) MHz)"*) observed=unknown ;;
         *) return 1 ;;
     esac
 }
@@ -213,15 +224,15 @@ set_width() {
         read_width || return 0
         if [ "$observed" = "$width" ]; then
             if [ "$confirmed_width" != "$width" ]; then
-                note "confirmed $(width_name "$width") on channel 149"
+                note "confirmed $(width_name "$width") on channel $chan"
                 confirmed_width=$width
             fi
             return 0
         fi
         [ "$observed" = 0 ] && [ "$confirmed_width" = "$width" ] || return 0
-        note "channel 149 fell back to 20 MHz; restoring $(width_name "$width")"
+        note "channel $chan fell back to 20 MHz; restoring $(width_name "$width")"
     else
-        if [ "$chan" != 149 ]; then width=0; confirmed_width=""; return 1; fi
+        case "$chan" in 44|149) ;; *) width=0; confirmed_width=""; return 1 ;; esac
         read_width || return 1
         if [ "$1" != 0 ] && [ "$observed" = "$1" ]; then
             width=$1; confirmed_width=$1; width_checked=$t
@@ -231,8 +242,8 @@ set_width() {
     [ "$1" != 0 ] && [ "$t" -lt "${width_refused_until:-0}" ] && return 1
     width_checked=$t
     confirmed_width=""
-    if "$MODDIR/bin/speed-vcmd" wonder0 1 5745 "$1" >> "$OUT" 2>&1; then
-        note "channel 149 requested $(width_name "$1")"
+    if "$MODDIR/bin/speed-vcmd" wonder0 1 "$(chan_mhz)" "$1" >> "$OUT" 2>&1; then
+        [ "$1" = 0 ] || note "channel $chan widened to $(width_name "$1")"
         width=$1
         return 0
     fi
@@ -240,7 +251,7 @@ set_width() {
         note "restore to 20 MHz refused, retrying"
         return 1
     fi
-    note "the radio refused $(width_name "$1") on channel 149; staying at 20 MHz for 30 s"
+    note "ERROR the radio refused $(width_name "$1") on channel $chan; 20 MHz for 30 s"
     width_refused_until=$((t + 30))
     return 1
 }
@@ -252,7 +263,7 @@ apply_send_width() {
         set_width 0
         apply_rate "$(rate_of "$idx")" send 0
     elif ! apply_rate "$(rate_of "$idx")" send "$bw"; then
-        note "wide rate rejected, requesting 20 MHz and backing off for 10 minutes"
+        note "ERROR wide rate rejected; 20 MHz for 10 minutes"
         width_refused_until=$((t + 600))
         set_width 0
         applied=""
@@ -260,23 +271,20 @@ apply_send_width() {
     fi
 }
 
-# Local counters only. Compare useful Wi-Fi traffic with AWDL traffic over the
-# same interval. No packet contents, network identifiers or active probes.
-sample_coexistence() {
-    if [ -z "$marker_fresh" ]; then sample_at=""; return; fi
-    if [ -n "${sample_at:-}" ] && [ $((t - sample_at)) -ge 0 ] && [ $((t - sample_at)) -lt 5 ]; then return; fi
-    if ! read -r wifi_rx < "$NET/wlan0/statistics/rx_bytes" || [ -z "$tx" ]; then sample_at=""; return; fi
-    case "$wifi_rx" in ''|*[!0-9]*) sample_at=""; return ;; esac
-    elapsed=$((t - ${sample_at:-0}))
-    if [ -n "${sample_at:-}" ] && [ "$elapsed" -ge 5 ] && [ "$elapsed" -le 8 ] &&
-        [ "$wifi_rx" -ge "$prev_wifi" ] && [ "$tx" -ge "$sample_tx" ]; then
-        note "coexist ${elapsed}s avg: wlan0_rx=$(((wifi_rx - prev_wifi) / elapsed)) B/s awdl0_tx=$(((tx - sample_tx) / elapsed)) B/s"
-    fi
-    sample_at=$t; prev_wifi=$wifi_rx; sample_tx=$tx
+# One line per send: how fast it went and what Wi-Fi got meanwhile. Local
+# counters only, no packet contents or network identifiers.
+wifi_rx_bytes() { v=$(cat "$NET/wlan0/statistics/rx_bytes" 2>/dev/null); case "$v" in ''|*[!0-9]*) echo 0 ;; *) low9 "$v" ;; esac; }
+send_summary() {
+    secs=$((t - send_t0)); [ "$secs" -gt 0 ] || return 0
+    sent=$(delta9 "$tx9" "$send_tx0"); wrx=$(delta9 "$(wifi_rx_bytes)" "$send_wifi0")
+    [ "$sent" -ge 1000000 ] || return 0
+    note "send ${secs}s: awdl $((sent / secs / 1000)) kB/s avg, peak $((best / 1000)) kB/s, step $idx, $(width_name "$width") on ch $chan; Wi-Fi rx $((wrx / secs / 1000)) kB/s"
 }
 
 start_send() {
     wide_bad=0
+    send_t0=$t; send_tx0=$tx9; send_wifi0=$(wifi_rx_bytes)
+    send_bw=$(allowed_width)
     if [ "$chan" = "${saved_channel:-}" ] && [ $((t - saved_at)) -lt "$REMEMBER" ]; then idx=$saved_idx; else idx=$TOP; fi
     [ -f "$PIN" ] && idx=$TOP
     trial=""; best=0; hold_until=0
@@ -285,6 +293,7 @@ start_send() {
 }
 
 end_send() {
+    send_summary
     [ -n "$trial" ] && idx=$trial_from
     trial=""
     saved_idx=$idx; saved_at=$t; saved_channel=$chan
@@ -440,32 +449,47 @@ track_send() {
 reset_session() {
     mode=discover; applied=""
     saved_channel=""; rsaved_channel=""
-    trial=""; rtrial=""; sample_at=""
+    trial=""; rtrial=""
     tx_candidate=""; rx_candidate=""
     tx_rate=0; rx_rate=0
     send_until=0; recv_until=0
 }
 
+# Power: once a second only while data moves or a send is due; a quiet radio
+# is looked at every 3 s, no radio at all every 10 s.
+quiet=0
+prev_t=0
+session_checked_at=0
+published_tx=""
 while :; do
     t=$(date +%s)
     tick=$((tick + 1))
 
+    if [ ! -e "$NET/wonder0" ]; then
+        [ -n "$session" ] && { [ "$mode" = send ] && end_send; reset_session; }
+        session=""; session_ok=""; chan=""; prev_tx=""
+        sleep 10
+        continue
+    fi
+
     tx=$(counter tx_bytes); rx=$(counter rx_bytes)
     tx9=$(low9 "$tx"); rx9=$(low9 "$rx")
     tx_rate=0; rx_rate=0
+    dt=$((t - prev_t)); [ "$dt" -ge 1 ] || dt=1
     if [ -n "$prev_tx" ]; then
-        tx_rate=$(delta9 "$tx9" "$prev_tx"); rx_rate=$(delta9 "$rx9" "$prev_rx")
+        tx_rate=$(( $(delta9 "$tx9" "$prev_tx") / dt )); rx_rate=$(( $(delta9 "$rx9" "$prev_rx") / dt ))
         # A counter that restarted (new interface) is not traffic.
         [ "$tx_rate" -gt 400000000 ] && tx_rate=0
         [ "$rx_rate" -gt 400000000 ] && rx_rate=0
     fi
-    prev_tx=$tx9; prev_rx=$rx9
+    prev_tx=$tx9; prev_rx=$rx9; prev_t=$t
 
     previous_session=$session
     index=$(cat "$NET/wonder0/ifindex" 2>/dev/null)
     if [ -z "$index" ]; then
         session=""; session_ok=""; chan=""
-    elif [ "${session%%:*}" != "$index" ] || [ -z "$session_ok" ] || [ $((tick % 5)) -eq 0 ]; then
+    elif [ "${session%%:*}" != "$index" ] || [ -z "$session_ok" ] || [ $((t - session_checked_at)) -ge 5 ]; then
+        session_checked_at=$t
         wanted=$(settings get system oshare_state 2>/dev/null)
         scan_log
         event=$LAST_SESSION
@@ -480,13 +504,13 @@ while :; do
 
     if [ "$session" != "$previous_session" ]; then reset_session; fi
     read_send_marker
-    sample_coexistence
     track_receive
     track_send
 
-    # Keep the share panel updated even when an upload is below 100 kB/s.
-    if [ "$t" -lt "$send_until" ] || [ $((tick % 5)) -eq 0 ]; then
+    # The share panel reads this for send progress, even below 100 kB/s.
+    if [ "$t" -lt "$send_until" ] && [ "$tx" != "$published_tx" ]; then
         settings put global airdrop_awdl_tx "$tx" 2>/dev/null
+        published_tx=$tx
     fi
     new=discover
     if [ "$t" -lt "$send_until" ]; then new=send
@@ -544,9 +568,11 @@ while :; do
         esac
     fi
 
-    if [ $((tick % 600)) -eq 0 ] && [ -f "$OUT" ] && [ "$(wc -c < "$OUT")" -gt 262144 ]; then
-        tail -n 400 "$OUT" > "$OUT.tmp" 2>/dev/null && cat "$OUT.tmp" > "$OUT"
-        rm -f "$OUT.tmp"
+    if [ "$mode" != discover ] || [ -n "$marker_fresh" ] || [ $((tx_rate + rx_rate)) -ge "$TRICKLE" ]; then
+        quiet=0
+    else
+        quiet=$((quiet + 1))
     fi
-    sleep 1
+    # Windows count samples, not seconds: never measure on a slow poll.
+    if [ "$quiet" -ge 10 ]; then sleep 3; else sleep 1; fi
 done

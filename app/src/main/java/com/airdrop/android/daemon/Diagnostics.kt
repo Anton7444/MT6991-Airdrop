@@ -41,7 +41,7 @@ object Diagnostics {
                 line("LSPosed", Hub.lsposed.value?.let { "db=${it.dbFound} module known=${it.known} enabled=${it.enabled} scoped=${it.scoped}" } ?: "not checked")
                 line("Radio bundled / installed", "${RadioInstaller.bundledVersion(ctx)} / ${RadioInstaller.installedVersion()}")
                 line("Health", Hub.health.value.name)
-                line("AirDrop switch", Hub.airdrop.value.toString())
+                line("Receiving", "${Hub.receiveMode.value} (radio ${Hub.airdrop.value})")
                 val radios = RadioInstaller.radioChannels()
                 line("AirDrop channel", "wlan0=${radios.wifiMhz} MHz wlan1=${radios.secondaryMhz} MHz channel=${radios.airdropChannel}")
                 line("AirDrop name", if (Hub.airDropName.value.isBlank()) "device name" else "custom")
@@ -103,6 +103,44 @@ object Diagnostics {
         return "AirDrop diagnostic report. Names, MACs, addresses, emails, phone numbers and file names are " +
             "replaced by tokens like iPhone#1a2b3c; the same device always gets the same token.\n\n" +
             Redact.text(raw, names)
+    }
+
+    /**
+     * What the log screen shows: problems first, then short tails of each log. Seconds faster than [build]:
+     * one root shell, no logcat, no LSPosed log.
+     */
+    fun quick(ctx: Context): String {
+        val service = RadioInstaller.quickLogs()
+        val app = DiagLog.tail(150)
+        val sources = listOf("app" to app) + listOf("watchdog", "rate", "radio", "daemon").map { it to service[it].orEmpty() }
+        val radios = runCatching { Hub.radios.value }.getOrNull()
+        val raw = buildString {
+            section("Problems") {
+                val problems = LogDigest.problems(sources)
+                if (problems.isEmpty()) appendLine("(none found in the recent logs)") else problems.forEach(::appendLine)
+            }
+            section("Status") {
+                line("App", DiagLog.appVersion(ctx))
+                line("Radio installed / bundled", "${RadioInstaller.installedVersion()} / ${RadioInstaller.bundledVersion(ctx)}")
+                line("Health", Hub.health.value.name)
+                line("Receiving", "${Hub.receiveMode.value} (radio ${if (Hub.airdrop.value) "on" else "off"}, identity ${AppleIdentity.state.value.imported})")
+                if (radios != null && radios.known) line("Channels", "Wi-Fi ${radios.wifiMhz} MHz, AirDrop ch ${radios.airdropChannel}" +
+                    if (WifiBand.conflicts(radios.wifiMhz, radios.airdropChannel)) " (CONFLICT)" else "")
+                val st = Hub.status.value
+                line("Daemon", "connected=${Hub.connected.value} on=${st.on} share=${st.share} error=${st.error.ifBlank { "-" }}")
+                service["state"].orEmpty().forEach(::appendLine)
+            }
+            section("App log") { app.forEach(::appendLine) }
+            section("Watchdog") { service["watchdog"].orEmpty().forEach(::appendLine) }
+            section("Send rate") { service["rate"].orEmpty().forEach(::appendLine) }
+            section("Radio") { service["radio"].orEmpty().forEach(::appendLine) }
+            section("Daemon") { service["daemon"].orEmpty().forEach(::appendLine) }
+        }
+        val names = HashSet<String>()
+        Hub.peers.value.forEach { names += it.name }
+        names += Hub.seenNames()
+        names += Hub.airDropName.value
+        return Redact.text(raw, names)
     }
 
     /** Builds the report into the app's cache and opens the system share sheet for it. */

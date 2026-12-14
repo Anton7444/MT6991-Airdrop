@@ -138,8 +138,9 @@ def hasty_ask(daemon: bytes) -> bytes:
     pack_into("<Q", original, ASK_TIMEOUT, 20)
     return bytes(original)
 
-# Channels a profile can be built for besides the daemon's own 149. Only the 2.4 GHz fallback is bundled.
-PROFILE_CHANNELS = (6,)
+# Channels a profile is built for besides the daemon's own 149: AWDL lives on 6, 44 and 149 only.
+# 44 shares Wi-Fi's 5 GHz block when Wi-Fi is on 36-48; 6 is the 2.4 GHz fallback (see channel.sh).
+PROFILE_CHANNELS = (6, 44)
 
 def channel_daemon(daemon: bytes, channel: int) -> bytes:
     sites = (
@@ -159,8 +160,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.33-mt6991",
-        "versionCode=133",
+        "version=1.0.34-mt6991",
+        "versionCode=134",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",

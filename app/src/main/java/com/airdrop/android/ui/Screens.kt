@@ -170,6 +170,17 @@ fun NearbyScreen(padding: PaddingValues) {
     val sent by Hub.sent.collectAsStateWithLifecycle()
     val incoming by Hub.incoming.collectAsStateWithLifecycle()
     val enabled by Hub.airdrop.collectAsStateWithLifecycle()
+    val mode by Hub.receiveMode.collectAsStateWithLifecycle()
+    val everyoneUntil by Hub.everyoneUntil.collectAsStateWithLifecycle()
+    val identity by com.airdrop.android.daemon.AppleIdentity.state.collectAsStateWithLifecycle()
+    var everyoneLeft by remember { mutableStateOf(0L) }
+    LaunchedEffect(mode, everyoneUntil) {
+        while (true) {
+            everyoneLeft = com.airdrop.android.daemon.ReceivePolicy.everyoneLeft(mode, everyoneUntil, System.currentTimeMillis())
+            if (everyoneLeft <= 0L) break
+            delay(15_000)
+        }
+    }
     var target by remember { mutableStateOf<Peer?>(null) }
     val unknown = stringResource(R.string.apple_device)
     LaunchedEffect(enabled, connected, status.on) {
@@ -217,7 +228,7 @@ fun NearbyScreen(padding: PaddingValues) {
                     OutgoingStatus(o, onCancel = { Hub.cancel(o.mac) }, modifier = Modifier.padding(16.dp))
                 }
             }
-            item { RadarHero(connected, status, enabled, onToggle = Hub::setAirDrop) }
+            item { RadarHero(connected, status, enabled, mode, everyoneLeft, identity.imported, onMode = Hub::setReceiveMode) }
             item { HealthCard(health, enabled, onShowLog = { showLog = true }) }
             // The service starts by itself; the card is only needed to install it, or when it will not start.
             if (health == Hub.Health.Outdated ||
@@ -780,14 +791,14 @@ private fun WifiCard() {
     val wifiText = if (wifiLabels.isEmpty()) stringResource(R.string.wifi_none) else wifiLabels.joinToString(" + ")
     val airdropText = when (radios.airdropChannel) {
         6 -> stringResource(R.string.airdrop_on_channel, 6, "2.4")
-        149 -> stringResource(R.string.airdrop_on_channel, 149, "5")
+        44, 149 -> stringResource(R.string.airdrop_on_channel, radios.airdropChannel, "5")
         else -> stringResource(R.string.airdrop_not_running)
     }
     val warning = when {
         connected && coexRequestFailed -> stringResource(R.string.coex_request_failed)
         connected && (!status.coexAvailable || (status.coexWanted && !status.coexActive)) ->
             status.coexReason.ifBlank { stringResource(R.string.coex_unavailable) }
-        active && radios.airdropChannel == 6 -> stringResource(R.string.wifi_slow_profile)
+        active && radios.airdropChannel == 6 && stations.any { WifiBand.bandOf(it) == WifiBand.Band.G5 } -> stringResource(R.string.wifi_slow_profile)
         active && stations.any { WifiBand.conflicts(it, radios.airdropChannel) } -> stringResource(R.string.wifi_conflict)
         else -> null
     }

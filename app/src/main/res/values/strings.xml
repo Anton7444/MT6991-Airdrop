@@ -9,7 +9,7 @@
     <string name="hero_noradio">AirDrop service is off</string>
     <string name="hero_noradio_sub">The switch is on. If this stays here, install the service in Settings.</string>
     <string name="hero_off">AirDrop is off</string>
-    <string name="hero_off_sub">Turn it on to be visible to nearby Apple devices.</string>
+    <string name="hero_off_sub">Receiving is off. Sending still works: the radio starts only while you send.</string>
     <string name="hero_on">AirDrop is on</string>
     <string name="hero_on_sub">Visible as “%1$s”.</string>
     <string name="hero_starting">Starting AirDrop…</string>
@@ -194,7 +194,7 @@
     <string name="id_filter_notice">This filter matches shared contact details without verifying Apple signatures. When inactive, anyone can send a request. Confirm the sender before accepting.</string>
 
     <string name="wifi_title">Wi-Fi &amp; AirDrop · Auto</string>
-    <string name="wifi_body">AirDrop uses 5 GHz channel 149 when enabled and prefers 2.4 GHz for Wi-Fi.</string>
+    <string name="wifi_body">AirDrop follows Wi-Fi: it uses the same 5 GHz block as Wi-Fi (channel 44 or 149), or 2.4 GHz when that is not possible. Wi-Fi is never moved.</string>
     <string name="name_title">AirDrop name</string>
     <string name="name_body">Others see this device as “%1$s”.</string>
     <string name="name_field">Name shown to others</string>
@@ -209,10 +209,18 @@
     <string name="save_folder_internal_only">Choose a folder in internal storage.</string>
     <string name="auto_open_title">Open received files</string>
     <string name="auto_open_sub">Show a file as soon as it arrives.</string>
-    <string name="wifi_slow_profile">AirDrop is still on 2.4 GHz. Check the radio service version and channel availability.</string>
-    <string name="wifi_conflict">A 5 GHz Wi-Fi link still conflicts with AirDrop. Use 2.4 GHz Wi-Fi and turn off dual Wi-Fi acceleration.</string>
+    <string name="wifi_slow_profile">Wi-Fi is on a 5 GHz channel AirDrop cannot share, so AirDrop uses 2.4 GHz (about 4 MB/s) and Wi-Fi keeps its full speed. For full AirDrop speed set the router to channel 36–48 or 149–161.</string>
+    <string name="wifi_conflict">Wi-Fi and AirDrop are on different 5 GHz channels. This clears by itself within about 30 seconds once no transfer is running.</string>
     <string name="wifi_none">Wi-Fi: not connected</string>
     <string name="wifi_on_band">Wi-Fi: %1$s GHz ch %2$d</string>
     <string name="airdrop_on_channel">AirDrop: ch %1$d (%2$s GHz)</string>
     <string name="airdrop_not_running">AirDrop: not running</string>
+    <string name="hero_contacts_off">Contacts Only</string>
+    <string name="hero_contacts_noid_sub">Contacts Only needs an Apple ID identity (Settings). Until one is imported nothing can arrive, and the radio stays off.</string>
+    <string name="hero_everyone_sub">Visible to everyone as “%1$s” for %2$d more min, then Contacts Only.</string>
+    <string name="hero_contacts_sub">Visible to your contacts as “%1$s”.</string>
+    <string name="hero_sending_sub">On for sending only. Requests from others are declined.</string>
+    <string name="mode_off">Off</string>
+    <string name="mode_contacts">Contacts</string>
+    <string name="mode_everyone">Everyone 10 min</string>
 </resources>

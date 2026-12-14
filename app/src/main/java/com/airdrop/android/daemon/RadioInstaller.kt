@@ -352,6 +352,34 @@ object RadioInstaller {
         }
     }
 
+    /**
+     * The service's recent logs for the in-app viewer, in one root shell: "@@ name" starts each block.
+     * Bounded tails only; the full report (share/save) is [log].
+     */
+    fun quickLogs(): Map<String, List<String>> {
+        val out = su(
+            "S=/data/adb/owly; " +
+                "echo '@@ state'; echo \"oshare_state \$(settings get system oshare_state)\"; " +
+                "echo \"daemon \$(pidof owly || echo NOT RUNNING) \$(for p in \$(pidof owly); do readlink /proc/\$p/exe; done)\"; " +
+                "w=\$(cat \$S/stack/watch.pid 2>/dev/null); if [ -n \"\$w\" ] && kill -0 \"\$w\" 2>/dev/null; then echo \"watchdog \$w\"; else echo 'watchdog NOT RUNNING'; fi; " +
+                "echo \"wlan0 \$(iw dev wlan0 info 2>/dev/null | grep -E 'channel' | head -1)\"; " +
+                "echo \"wonder0 \$(iw dev wonder0 info 2>/dev/null | grep -E 'channel' | head -1)\"; " +
+                "echo '@@ watchdog'; tail -n 60 \$S/stack/watch.log 2>/dev/null; " +
+                "echo '@@ rate'; tail -n 30 \$S/stack/speed-watch.log 2>/dev/null; " +
+                "echo '@@ radio'; tail -n 30 \$S/stack/radio.log 2>/dev/null; " +
+                "echo '@@ daemon'; t=\$(tail -c 120000 \$S/daemon.log 2>/dev/null); " +
+                "printf '%s\\n' \"\$t\" | grep -a STATS | tail -n 1; printf '%s\\n' \"\$t\" | grep -a -v STATS | tail -n 60",
+            20,
+        )
+        val blocks = LinkedHashMap<String, MutableList<String>>()
+        var current: MutableList<String>? = null
+        for (line in out.lines()) {
+            if (line.startsWith("@@ ")) current = blocks.getOrPut(line.removePrefix("@@ ").trim()) { ArrayList() }
+            else if (line.isNotBlank()) current?.add(line.trimEnd())
+        }
+        return blocks
+    }
+
     fun log(): String = su(
         "echo '== su'; id; echo; " +
             "echo '== process'; ps -A | grep -E ' owly\$'; echo; " +
@@ -363,7 +391,7 @@ object RadioInstaller {
             "if [ -n \"\$w\" ] && kill -0 \"\$w\" 2>/dev/null; then echo \"running \$w\"; cat /proc/\$w/cgroup; " +
             "else echo \"NOT RUNNING (pid file: \${w:-none})\"; fi; " +
             "echo \"wifi \$(iw dev wlan0 link 2>/dev/null | grep -E 'freq|signal' | tr '\n' ' ')\"; " +
-            "echo \"policy-5ghz \$([ -f /data/adb/owly/policy-5ghz ] && echo yes || echo no) coex-on \$([ -f /data/adb/owly/coex-on ] && echo yes || echo no)\"; echo; " +
+            "echo \"wifi info \$(iw dev wlan0 info 2>/dev/null | grep channel)\"; echo \"coex-on \$([ -f /data/adb/owly/coex-on ] && echo yes || echo no)\"; echo; " +
             "echo '== daemon (last stats and events)'; " +
             "tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null | grep -a STATS | tail -n 3; " +
             "tail -c 200000 /data/adb/owly/daemon.log 2>/dev/null | grep -a -v STATS | tail -n 60; echo; " +
@@ -471,9 +499,11 @@ object RadioInstaller {
         val lines = out.lines()
         fun number(prefix: String) = lines.firstOrNull { it.startsWith(prefix) }
             ?.removePrefix(prefix)?.trim()?.toIntOrNull() ?: 0
+        val exe = lines.firstOrNull { it.startsWith("E ") }?.removePrefix("E ")?.trim().orEmpty()
         val profile = when {
-            lines.any { it.startsWith("E ") && it.contains("/profiles/6/") } -> 6
-            lines.any { it.startsWith("E ") && it.endsWith("/owly") } -> 149
+            exe.isEmpty() -> 0
+            exe.contains("/profiles/") -> exe.substringAfter("/profiles/").substringBefore('/').toIntOrNull() ?: 0
+            exe.endsWith("/owly") -> 149
             else -> 0
         }
         val channel = if (profile == 0) 0 else number("C ").takeIf { it > 0 } ?: profile

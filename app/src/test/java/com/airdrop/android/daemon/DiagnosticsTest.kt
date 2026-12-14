@@ -90,3 +90,25 @@ class RedactJsonTest {
         org.junit.Assert.assertTrue(out, out.contains("Al"))
     }
 }
+
+class LogDigestTest {
+    @Test fun repeatedProblemsCollapseToTheNewest() {
+        val watch = listOf(
+            "12-14 10:00:01 unhealthy (no awdl0); restarting the stack on channel 44",
+            "12-14 10:00:05 owly up on channel 44 (light)",
+            "12-14 10:03:01 unhealthy (no awdl0); restarting the stack on channel 44",
+        )
+        val app = listOf("12-14 10:00:00.123 I AirDrop: device list: 1 near", "12-14 10:00:02.000 W AirDrop: send failed: timed out")
+        val out = LogDigest.problems(listOf("watchdog" to watch, "app" to app))
+        assertEquals(2, out.size)
+        assertTrue(out[0].startsWith("[watchdog] 12-14 10:03:01 unhealthy"))
+        assertTrue(out[0].endsWith("(x2)"))
+        assertTrue(out[1].contains("send failed"))
+    }
+
+    @Test fun routineLinesAreNotProblems() {
+        assertFalse(LogDigest.isTrouble("rx: entry=5 delivered=5 nodrv=0"))
+        assertFalse(LogDigest.isTrouble("transfer done, 0 failed"))
+        assertTrue(LogDigest.isTrouble("ERROR radio bring-up failed"))
+    }
+}

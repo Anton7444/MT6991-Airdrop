@@ -69,12 +69,10 @@ import kotlinx.coroutines.withContext
 
 /** One "== title" block of the service log. */
 private class LogSection(val title: String, val lines: List<String>) {
-    val trouble = lines.any(::isTrouble)
+    val trouble = title == "Problems" && lines.any { !it.startsWith("(") }
 }
 
-private val TROUBLE = Regex("(?i)\\b(error|fail\\w*|fatal|panic|not running|timed out|refused|denied|cannot|can't|no session)\\b")
-
-private fun isTrouble(line: String) = TROUBLE.containsMatchIn(line)
+private fun isTrouble(line: String) = com.airdrop.android.daemon.LogDigest.isTrouble(line)
 
 private fun parseLog(raw: String): List<LogSection> {
     val out = ArrayList<LogSection>()
@@ -113,9 +111,9 @@ fun ServiceLogScreen(onClose: () -> Unit) {
 
     LaunchedEffect(round) {
         loading = true
-        // The whole report: the service part alone has nothing on sends from the app or the share panel.
+        // Problems and short tails only; the full report is for share and save.
         raw = withContext(Dispatchers.IO) {
-            runCatching { com.airdrop.android.daemon.Diagnostics.build(context) }.getOrElse { RadioInstaller.log() }
+            runCatching { com.airdrop.android.daemon.Diagnostics.quick(context) }.getOrElse { "== Problems\n(could not read the logs: $it)\n" }
         }
         loading = false
     }
@@ -141,6 +139,7 @@ fun ServiceLogScreen(onClose: () -> Unit) {
                             }
                             IconButton(enabled = raw != null, onClick = {
                                 raw?.let { clipboard.setText(AnnotatedString(it)) }
+                                android.widget.Toast.makeText(context, context.getString(R.string.copy_log), android.widget.Toast.LENGTH_SHORT).show()
                             }) {
                                 Icon(Icons.Rounded.ContentCopy, stringResource(R.string.copy_log))
                             }
@@ -195,12 +194,16 @@ fun ServiceLogScreen(onClose: () -> Unit) {
                 contentPadding = PaddingValues(
                     start = 12.dp, end = 12.dp, top = inner.calculateTopPadding() + 8.dp, bottom = inner.calculateBottomPadding() + 24.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(sections, key = { it.title }) { s ->
-                    // Sections with trouble in them open by default; the rest stay folded to a single row.
-                    val open = expanded[s.title] ?: (s.trouble || s.lines.size <= 4)
-                    LogSectionCard(s, open) { expanded[s.title] = !open }
+                // One item per line: a section of hundreds of lines in one Text is what made the old screen stutter.
+                sections.forEach { s ->
+                    // Problems open by default; the rest stay folded to a single row.
+                    val open = expanded[s.title] ?: (s.title == "Problems" || s.title == "Status")
+                    item(key = "h:" + s.title) { LogHeader(s, open) { expanded[s.title] = !open } }
+                    if (open) {
+                        val lines = s.lines.ifEmpty { listOf("—") }
+                        items(lines.size, key = { "l:${s.title}:$it" }) { i -> LogLine(lines[i], problem = s.title == "Problems") }
+                    }
                 }
             }
         }
@@ -208,43 +211,34 @@ fun ServiceLogScreen(onClose: () -> Unit) {
 }
 
 @Composable
-private fun LogSectionCard(s: LogSection, open: Boolean, onToggle: () -> Unit) {
+private fun LogHeader(s: LogSection, open: Boolean, onToggle: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = cs.surfaceContainer) {
-        Column {
-            Row(
-                Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (s.trouble) Icon(Icons.Rounded.Warning, null, tint = cs.error, modifier = Modifier.size(18.dp))
-                Text(s.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("${s.lines.size}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = cs.onSurfaceVariant)
-            }
-            AnimatedVisibility(open) {
-                val errorColor = cs.error
-                val text = remember(s) {
-                    buildAnnotatedString {
-                        if (s.lines.isEmpty()) append("—")
-                        s.lines.forEachIndexed { i, line ->
-                            if (i > 0) append('\n')
-                            if (isTrouble(line)) withStyle(SpanStyle(color = errorColor, fontWeight = FontWeight.SemiBold)) { append(line) }
-                            else append(line)
-                        }
-                    }
-                }
-                Box(
-                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
-                        .background(cs.surfaceContainerLowest, MaterialTheme.shapes.medium)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp),
-                ) {
-                    Text(text, fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp, softWrap = false)
-                }
-            }
-        }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp).background(cs.surfaceContainer, MaterialTheme.shapes.medium)
+            .clickable(onClick = onToggle).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (s.trouble) Icon(Icons.Rounded.Warning, null, tint = cs.error, modifier = Modifier.size(18.dp))
+        Text(s.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text("${s.lines.size}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+        Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = cs.onSurfaceVariant)
     }
+}
+
+@Composable
+private fun LogLine(line: String, problem: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    val bad = problem || isTrouble(line)
+    Text(
+        line,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 1.dp),
+        color = if (bad) cs.error else cs.onSurface,
+        fontWeight = if (bad) FontWeight.SemiBold else FontWeight.Normal,
+        fontFamily = FontFamily.Monospace,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+    )
 }
 
 /** What the background health check last found; shown on the home screen whether AirDrop is on or off. */

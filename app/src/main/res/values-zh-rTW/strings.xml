@@ -9,7 +9,7 @@
     <string name="hero_noradio">AirDrop 服務未運行</string>
     <string name="hero_noradio_sub">開關已打開。如果一直停在這裡，請到設定裡安裝服務。</string>
     <string name="hero_off">AirDrop 未開啟</string>
-    <string name="hero_off_sub">打開開關，附近的 Apple 裝置就能看到你。</string>
+    <string name="hero_off_sub">接收已關閉。仍可傳送：只有傳送時才會啟動無線電。</string>
     <string name="hero_on">AirDrop 已開啟</string>
     <string name="hero_on_sub">顯示為「%1$s」。</string>
     <string name="hero_starting">正在開啟 AirDrop…</string>
@@ -194,7 +194,7 @@
     <string name="id_filter_notice">此功能比對聯絡資料，未驗證 Apple 簽章。篩選未運作時，任何人都能發送請求。接受前請確認對方身分。</string>
 
     <string name="wifi_title">Wi-Fi 與 AirDrop · 自動選頻</string>
-    <string name="wifi_body">開啟 AirDrop 時使用 5 GHz 頻道 149，Wi-Fi 優先使用 2.4 GHz。</string>
+    <string name="wifi_body">AirDrop 跟隨 Wi-Fi：使用與 Wi-Fi 同一個 5 GHz 區塊（頻道 44 或 149），做不到時改用 2.4 GHz。不會移動 Wi-Fi。</string>
     <string name="name_title">AirDrop 名稱</string>
     <string name="name_body">其他人看到的名稱：「%1$s」。</string>
     <string name="name_field">對方看到的名稱</string>
@@ -209,10 +209,18 @@
     <string name="save_folder_internal_only">請選擇內部儲存空間中的資料夾。</string>
     <string name="auto_open_title">自動開啟接收的檔案</string>
     <string name="auto_open_sub">檔案一收到就打開。</string>
-    <string name="wifi_slow_profile">AirDrop 仍在 2.4 GHz，請檢查無線服務版本及頻道是否可用。</string>
-    <string name="wifi_conflict">仍有 5 GHz Wi-Fi 連線與 AirDrop 衝突。請改連 2.4 GHz 並關閉雙 Wi-Fi 加速。</string>
+    <string name="wifi_slow_profile">Wi-Fi 在 AirDrop 無法共用的 5 GHz 頻道，所以 AirDrop 改用 2.4 GHz（約 4 MB/s），Wi-Fi 保持全速。想 AirDrop 全速：把路由器設為頻道 36–48 或 149–161。</string>
+    <string name="wifi_conflict">Wi-Fi 和 AirDrop 在不同的 5 GHz 頻道。沒有傳輸時約 30 秒內會自動修正。</string>
     <string name="wifi_none">Wi-Fi：未連線</string>
     <string name="wifi_on_band">Wi-Fi：%1$s GHz 頻道 %2$d</string>
     <string name="airdrop_on_channel">AirDrop：頻道 %1$d（%2$s GHz）</string>
     <string name="airdrop_not_running">AirDrop：未運行</string>
+    <string name="hero_contacts_off">僅限聯絡人</string>
+    <string name="hero_contacts_noid_sub">「僅限聯絡人」需要 Apple ID 身份（設定頁）。匯入前任何人都傳不進來，無線電保持關閉。</string>
+    <string name="hero_everyone_sub">所有人都看得到「%1$s」，還有 %2$d 分鐘，之後改回僅限聯絡人。</string>
+    <string name="hero_contacts_sub">聯絡人看得到「%1$s」。</string>
+    <string name="hero_sending_sub">只為傳送而開啟，其他人的請求會被拒絕。</string>
+    <string name="mode_off">關閉</string>
+    <string name="mode_contacts">僅限聯絡人</string>
+    <string name="mode_everyone">所有人 10 分鐘</string>
 </resources>

@@ -88,6 +88,6 @@ class BootReceiver : BroadcastReceiver() {
 class TurnOffReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Hub.init(context)
-        Hub.setAirDrop(false)
+        Hub.setReceiveMode(com.airdrop.android.daemon.ReceiveMode.Off)
     }
 }

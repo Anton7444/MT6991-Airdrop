@@ -103,17 +103,7 @@ fun IdentityCard() {
                     stringResource(R.string.id_imported, DateFormat.getDateInstance().format(Date(state.notAfter * 1000))),
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.id_contacts_only), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                    Switch(
-                        checked = state.contactsOnly,
-                        enabled = !busy,
-                        onCheckedChange = { on ->
-                            AppleIdentity.setContactsOnly(on)
-                            Hub.checkHealthNow()
-                        },
-                    )
-                }
+                Text(stringResource(R.string.id_contacts_only), style = MaterialTheme.typography.bodyLarge)
                 Text(stringResource(R.string.id_contacts_hint), style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(enabled = !busy, onClick = { pickContacts.launch(arrayOf("text/*", "*/*")) }) {
                     Text(stringResource(R.string.id_import_contacts, state.contacts))

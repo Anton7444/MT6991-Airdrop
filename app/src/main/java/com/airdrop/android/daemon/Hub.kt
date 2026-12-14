@@ -234,8 +234,97 @@ object Hub {
 
     val status: StateFlow<Event.Status> = _status
 
+    /** Whether the AirDrop radio runs: while receiving is allowed, or while a send needs it. */
     private val _airdrop = MutableStateFlow(false)
     val airdrop: StateFlow<Boolean> = _airdrop
+
+    private val _receiveMode = MutableStateFlow(ReceiveMode.Off)
+    val receiveMode: StateFlow<ReceiveMode> = _receiveMode
+
+    /** Wall-clock end of Everyone for 10 minutes; 0 when the mode is not Everyone. */
+    private val _everyoneUntil = MutableStateFlow(0L)
+    val everyoneUntil: StateFlow<Long> = _everyoneUntil
+
+    /** The radio is up only for a send (receiving off), see [ReceivePolicy.SEND_RADIO_LINGER_MS]. */
+    @Volatile private var sendRadio = false
+    @Volatile private var sendRadioUsedAt = 0L
+
+    private fun identityImported() = AppleIdentity.state.value.imported
+
+    /** Whether requests may reach this device now. */
+    fun receivingNow(): Boolean = ReceivePolicy.receiving(_receiveMode.value, identityImported())
+
+    /** The receive setting, as on an iPhone. Everyone falls back to Contacts Only after ten minutes. */
+    fun setReceiveMode(mode: ReceiveMode) {
+        if (!::ctx.isInitialized) return
+        val until = if (mode == ReceiveMode.Everyone) System.currentTimeMillis() + ReceivePolicy.EVERYONE_MS else 0L
+        storeReceiveMode(mode, until)
+        DiagLog.i(TAG, "receiving: $mode" + if (mode == ReceiveMode.ContactsOnly && !identityImported()) " (no Apple ID identity: nothing can arrive)" else "")
+        syncRadio()
+        checkHealthNow() // restarts the receive filter in the new mode
+    }
+
+    private fun storeReceiveMode(mode: ReceiveMode, until: Long) {
+        _receiveMode.value = mode
+        _everyoneUntil.value = until
+        prefs.edit().putString(MODE_KEY, mode.name).putLong(EVERYONE_UNTIL_KEY, until).apply()
+        AppleIdentity.setContactsOnly(mode != ReceiveMode.Everyone)
+    }
+
+    /** Turns the radio on or off to match the receive mode and any send in progress. */
+    @Synchronized private fun syncRadio() {
+        val want = ReceivePolicy.radioOn(_receiveMode.value, identityImported(), sendRadio)
+        if (want != _airdrop.value) setAirDrop(want)
+    }
+
+    /** A send needs the radio; with receiving off it is brought up just for that, and requests are declined. */
+    private fun useSendRadio() {
+        sendRadioUsedAt = android.os.SystemClock.elapsedRealtime()
+        if (_airdrop.value || !::ctx.isInitialized || !prefs.getBoolean("radio_installed", false)) return
+        sendRadio = true
+        DiagLog.i(TAG, "radio up for sending (receiving is ${_receiveMode.value})")
+        syncRadio()
+    }
+
+    /** Lets a send-only radio go once nothing has used it for a while. Called from the watch thread. */
+    private fun releaseSendRadio() {
+        if (!sendRadio) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val panelOpen = panelSearching && now - lastPeersAt < 10 * 60_000L // a lost "closed" must not hold the radio
+        val busy = _discovering.value || panelOpen || sendWatches.isNotEmpty() || _outgoing.value.values.any { it.active }
+        if (busy) { sendRadioUsedAt = now; return }
+        if (now - sendRadioUsedAt < ReceivePolicy.SEND_RADIO_LINGER_MS) return
+        sendRadio = false
+        DiagLog.i(TAG, "send finished; radio off again (receiving is ${_receiveMode.value})")
+        syncRadio()
+    }
+
+    private fun restoreReceiveMode() {
+        val stored = ReceivePolicy.parse(prefs.getString(MODE_KEY, null))
+        val mode = stored ?: when {
+            // Upgrade from the single switch: on meant "everyone", unless the identity filter was set to contacts.
+            !prefs.getBoolean(AIRDROP_KEY, false) -> ReceiveMode.Off
+            AppleIdentity.state.value.contactsOnly && identityImported() -> ReceiveMode.ContactsOnly
+            else -> ReceiveMode.Everyone
+        }
+        var until = if (stored == null && mode == ReceiveMode.Everyone) System.currentTimeMillis() + ReceivePolicy.EVERYONE_MS
+            else prefs.getLong(EVERYONE_UNTIL_KEY, 0L)
+        val now = System.currentTimeMillis()
+        val effective = ReceivePolicy.effective(mode, until, now)
+        if (effective != mode) until = 0L
+        storeReceiveMode(effective, until)
+        syncRadio()
+        policyScope.launch {
+            _everyoneUntil.collectLatest { end ->
+                if (end <= 0L) return@collectLatest
+                delay((end - System.currentTimeMillis()).coerceAtLeast(0L))
+                if (_receiveMode.value == ReceiveMode.Everyone && _everyoneUntil.value == end) {
+                    DiagLog.i(TAG, "Everyone for 10 minutes is over; back to Contacts Only")
+                    setReceiveMode(ReceiveMode.ContactsOnly)
+                }
+            }
+        }
+    }
 
     /** What the radios are doing now, for the settings screen: Wi-Fi frequency (MHz, 0 = none), AirDrop channel. */
     data class Radios(val wifiMhz: Int = 0, val airdropChannel: Int = 0, val known: Boolean = false, val secondaryMhz: Int = 0)
@@ -337,18 +426,20 @@ object Hub {
             File(ctx.filesDir, "fast-send-awake").delete()
         }
         AppleIdentity.init(ctx)
+        restoreReceiveMode()
         BleWakeAdvertiser.attach(ctx)
         Notifier.init(ctx)
         // Everything that needs root runs from setRoot, once root is first seen to work.
         refreshRoot()
         policyScope.launch { AppleIdentity.targets.collect { publishPeers() } }
-        policyScope.launch { AppleIdentity.state.collect { pushModuleState() } }
+        policyScope.launch { AppleIdentity.state.collect { pushModuleState(); syncRadio() } }
         client.start()
         cleanStaleStaging()
         Thread {
             while (true) {
                 try { Thread.sleep(WATCH_POLL_MS) } catch (_: InterruptedException) { return@Thread }
                 runCatching { checkWatches() }.onFailure { DiagLog.w(TAG, "watchdog failed: $it") }
+                runCatching { releaseSendRadio() }
             }
         }.apply { isDaemon = true; name = "airdrop-watchdog" }.start()
         Thread {
@@ -631,6 +722,8 @@ object Hub {
     private const val SUPERVISE_GAP_MS = 3 * 60_000L
     private const val TAG = "AirDrop"
     private const val AIRDROP_KEY = "airdrop_on"
+    private const val MODE_KEY = "receive_mode"
+    private const val EVERYONE_UNTIL_KEY = "everyone_until"
 
     fun markRadioInstalled() {
         if (prefs.getBoolean("radio_installed", false)) return
@@ -640,7 +733,8 @@ object Hub {
 
     private val prefs get() = ctx.getSharedPreferences("airdrop", Context.MODE_PRIVATE)
 
-    fun setAirDrop(on: Boolean) {
+    /** The radio itself; callers outside Hub choose a [ReceiveMode] instead. */
+    private fun setAirDrop(on: Boolean) {
         lastToggleAt = android.os.SystemClock.elapsedRealtime()
         _airdrop.value = on
         prefs.edit().putBoolean(AIRDROP_KEY, on).apply()
@@ -796,6 +890,7 @@ object Hub {
     }
 
     fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
+        if (on && wake != WAKE_DISCOVER) useSendRadio()
         if (on) discoverHolds.hold(wake) else if (!discoverHolds.release(wake)) { sleepReceiver(wake); return }
         // The system share panel keeps its own Apple ID search while it is open.
         if (on) AppleIdentity.search() else if (!panelSearching) AppleIdentity.stopSearch()
@@ -1023,6 +1118,7 @@ object Hub {
         val ready = java.util.concurrent.atomic.AtomicBoolean()
         val prepared = { if (ready.compareAndSet(false, true) && onPrepared != null) mainHandler.post(onPrepared) }
         if (_outgoing.value[mac]?.active == true) { prepared(); return }
+        useSendRadio()
         cancelledAt.remove(mac)
         val t = text?.trim().orEmpty()
         if (uris.isEmpty() && t.isEmpty()) { prepared(); return }
@@ -1342,6 +1438,7 @@ object Hub {
             if (o.optString("ev") == "pong") return
             if (o.optString("ev") == "search") {
                 panelSearching = o.optBoolean("on")
+                if (panelSearching) useSendRadio()
                 lastPeersAt = android.os.SystemClock.elapsedRealtime()
                 DiagLog.i(TAG, "the share panel ${if (panelSearching) "opened" else "closed"}")
                 // The panel shows Contacts Only devices too: search for them with the identity while it is open,
@@ -1444,15 +1541,18 @@ object Hub {
             ShareMode.Action.Wait -> if (modeOddSince == 0L) modeOddSince = now
             ShareMode.Action.FollowOn -> {
                 modeOddSince = 0L
-                DiagLog.i(TAG, "the system share mode is 'everyone'; the switch follows it")
+                DiagLog.i(TAG, "the system share mode is 'everyone'; following it for 10 minutes")
                 _airdrop.value = true
                 prefs.edit().putBoolean(AIRDROP_KEY, true).apply()
+                storeReceiveMode(ReceiveMode.Everyone, System.currentTimeMillis() + ReceivePolicy.EVERYONE_MS)
             }
             ShareMode.Action.FollowOff -> {
                 modeOddSince = 0L
-                DiagLog.i(TAG, "sharing was turned off in the system; the switch follows it")
+                DiagLog.i(TAG, "sharing was turned off in the system; receiving off")
                 _airdrop.value = false
+                sendRadio = false
                 prefs.edit().putBoolean(AIRDROP_KEY, false).apply()
+                storeReceiveMode(ReceiveMode.Off, 0L)
                 stopDiscovery()
             }
             ShareMode.Action.Restore -> {
@@ -1477,7 +1577,8 @@ object Hub {
         lastSeenAt = android.os.SystemClock.elapsedRealtime()
         when (e) {
             is Event.Peers -> {
-                if (e.peers != daemonPeers) {
+                // Names and models change often; only a device arriving or leaving is worth a line.
+                if (e.peers.map { it.mac }.toSet() != daemonPeers.map { it.mac }.toSet()) {
                     DiagLog.i(TAG, "device list: ${e.peers.size} near: " + e.peers.joinToString { "${Redact.name(it.name)}/${Redact.mac(it.mac)}/${it.model}" })
                 }
                 setDaemonPeers(e.peers)
@@ -1540,6 +1641,13 @@ object Hub {
             is Event.IncomingAsk -> {
                 rememberNames(listOf(e.incoming.from))
                 if (hasEnded(e.incoming.id)) return
+                if (!receivingNow()) {
+                    // The radio is up only for a send of ours.
+                    end(e.incoming.id) // the relayed copy of this request is ignored
+                    DiagLog.i(TAG, "declined a request: receiving is ${_receiveMode.value}")
+                    sendAnswer(e.incoming.id, false)
+                    return
+                }
                 // The second copy of a request must not put an accepted transfer back to "asking".
                 if (_incoming.value.any { it.id == e.incoming.id && it.state != ReceiveState.Asking }) return
                 // Heard here first: the share app may be frozen with the same request sitting unread in its
@@ -1625,7 +1733,10 @@ object Hub {
                 Notifier.cancelAsk(e.id)
             }
             is Event.Status -> {
+                val wasOn = _status.value.on
                 _status.value = e
+                // A radio started for a send: the discovery asked for before the session existed is lost.
+                if (e.on && !wasOn && _discovering.value) askDiscover(true)
                 if (e.coexWanted) _coexRequestFailed.value = false
                 keepMode(e)
             }

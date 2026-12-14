@@ -22,10 +22,17 @@ object WifiBand {
         else -> Band.None
     }
 
-    /** A different primary channel on the same band requires time-sharing the radio. */
-    fun conflicts(mhz: Int, airdropChannel: Int): Boolean = when (airdropChannel) {
-        6 -> bandOf(mhz) == Band.G24 && mhz != 2437
-        149 -> bandOf(mhz) == Band.G5 && mhz != 5745
-        else -> false
+    /**
+     * Whether Wi-Fi on [mhz] and AirDrop on [airdropChannel] make one radio hop between channels. AirDrop
+     * picks a channel inside Wi-Fi's own 5 GHz block (36-48 for 44, 149-161 for 149), which needs no hop.
+     */
+    fun conflicts(mhz: Int, airdropChannel: Int): Boolean {
+        val wifi = channelOf(mhz)
+        return when (airdropChannel) {
+            6 -> bandOf(mhz) == Band.G24 && wifi != 6
+            44 -> bandOf(mhz) == Band.G5 && wifi !in 36..48
+            149 -> bandOf(mhz) == Band.G5 && wifi !in 149..161
+            else -> false
+        }
     }
 }

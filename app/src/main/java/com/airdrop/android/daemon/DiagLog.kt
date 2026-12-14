@@ -75,6 +75,20 @@ object DiagLog {
         return if (text.length > maxBytes) "…(older lines cut)…\n" + text.takeLast(maxBytes) else text
     }
 
+    /** The newest [lines] lines, read from the end of the file (cheap whatever the file size). */
+    fun tail(lines: Int): List<String> {
+        val f = file ?: return synchronized(ring) { ring.toList().takeLast(lines) }
+        runCatching { writer.submit {}.get(2, java.util.concurrent.TimeUnit.SECONDS) }
+        val text = runCatching {
+            java.io.RandomAccessFile(f, "r").use { r ->
+                val n = minOf(r.length(), 96 * 1024L)
+                r.seek(r.length() - n)
+                ByteArray(n.toInt()).also { r.readFully(it) }.toString(Charsets.UTF_8)
+            }
+        }.getOrDefault("")
+        return text.lines().drop(1).filter { it.isNotBlank() }.takeLast(lines)
+    }
+
     fun clear() {
         synchronized(ring) { ring.clear() }
         val f = file ?: return

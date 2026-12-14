@@ -14,13 +14,13 @@ with ZipFile(radio.parent / "assets/radio-mt6991.zip") as archive:
         assert archive.read(name) == (radio / Path(name).name).read_bytes(), name
     from struct import unpack_from
     mov = lambda reg, ch: (0x52800000 | reg | (ch << 5)).to_bytes(4, "little")
-    for channel in (6,):
+    for channel in (6, 44):
         profile = archive.read(f"profiles/{channel}/owly")
         assert profile[0x66068:0x6606C] == profile[0xD0308:0xD030C] == mov(0, channel), f"profile {channel}"
         assert profile[0x66238:0x6623C] == profile[0x11F208:0x11F20C] == mov(4, channel), f"profile {channel}"
         assert archive.read(f"profiles/{channel}/owly_coex.ko") == archive.read("owly_coex.ko")
     assert not any(n.startswith("profiles/48/") for n in archive.namelist()), "no 48 profile"
-    for daemon in (archive.read("owly"), archive.read("profiles/6/owly")):
+    for daemon in (archive.read("owly"), archive.read("profiles/6/owly"), archive.read("profiles/44/owly")):
         # An iPhone answers /Ask only after its owner taps Accept (see patient_ask).
         assert unpack_from("<QQ", daemon, 0x648480) == (16, 120), "ask timeout"
         # Gallery files go out through links into shared storage (see shared_storage_outbox).
@@ -93,9 +93,9 @@ t=103; tx_rate=12500; track_send; test "$send_until" = 0
 t=104; tx_rate=0; track_send
 t=105; tx_rate=12500; track_send; test "$send_until" = 0
 t=106; track_send; test "$send_until" = 116
-mode=send; applied=old; trial=up; saved_channel=149; rsaved_channel=6; sample_at=105
+mode=send; applied=old; trial=up; saved_channel=149; rsaved_channel=6
 reset_session
-test "$mode:$applied:$trial:$saved_channel:$rsaved_channel:$sample_at" = "discover:::::"
+test "$mode:$applied:$trial:$saved_channel:$rsaved_channel" = "discover::::"
 test "$send_until:$recv_until:$tx_rate:$rx_rate" = "0:0:0:0"
 # A fresh app marker starts a slow large transfer immediately, including
 # before the first byte counter update. Ignore broken, stale and future files.
@@ -109,97 +109,77 @@ echo invalid >fast-send; t=$(stat -c %Y fast-send); read_send_marker; test -z "$
 """, text=True)
 print("Passed slow sends, ACK isolation, session reset and marker expiry")
 
-# Exercise the real selection and switching code against simulated links.
+# Exercise the real channel policy and switching code against simulated links.
 watch = (radio / "owly-watch.sh").read_text()
 policy = (radio / "channel.sh").read_text()
-assert "svc wifi disable" not in watch
+import re
+for banned in ("svc wifi disable", "prefer_wifi_24", "wpa_cli", r"iw dev \S+ disconnect", "cmd wifi "):
+    assert not re.search(banned, watch + policy), banned
 assert 'bin/channel.sh' in watch and 'bin/channel.sh' in (radio / "stack.sh").read_text()
-guard = watch[watch.index("airdrop_connection_open()"):watch.index("light_rebuild()")]
+guard = watch[watch.index("airdrop_connection_open()"):watch.index("rx_param()")]
 guard = guard.replace("/proc/net/", "./")
-switch = watch[watch.index("    enabled=0\n    wanted"):watch.index('    if [ "$enabled" = 0 ]; then')]
+check = watch[watch.index("channel_checked_at=0;"):watch.index("# --- Start")]
 with TemporaryDirectory() as folder:
     subprocess.run(["sh", "-eu"], cwd=folder, check=True, input="""
 MODDIR=$PWD
-mkdir -p profiles/6
-touch profiles/6/owly
-chmod +x profiles/6/owly
-""" + policy + guard + """
-iw() { echo "   freq: $freq"; }
-settings() { echo "$active"; }
-wanted() { test "$active" = 1; }
-active=1
-cmd() { echo "WifiInfo: Frequency: ${fallback:-0} MHz"; }
-freq=""; fallback=2412; test "$(wifi_freq)" = 2412
-fallback=5240; test "$(wifi_freq)" = 5240
-fallback=""
-echo 6 >channel-pin
-for freq in 2412 2437 2462 5180 5240.0 5500 5745 5805 5955 ""; do
-    test "$(preferred_channel)" = 149
-done
-freq=5240; CH=6; MARK=mark
-ss() { return 1; }
-stop_owly() { echo stopped >>stops; }
-log() { :; }
-poll() {
-""" + switch + """
-}
-touch tcp tcp6
-echo "1: ABC:2242 DEF:FFFF 01" >tcp6
-poll; test "$CH" = 6
-echo "1: ABC:AAAA DEF:2243 01" >tcp6
-poll; test "$CH" = 6
-echo "1: ABC:2242 DEF:FFFF 0A" >tcp6
-poll; test "$CH" = 149
-active=0; poll; test "$CH" = 149
-ss() { echo "ESTAB 0 0 [addr%awdl0]:443 [peer]:500"; }
-poll; test "$CH" = 149
-ss() { echo "ESTAB 0 0 [addr]:443 [peer]:500"; }
-poll; test "$CH" = 6
-active=1; poll; test "$CH" = 149
-test "$(wc -l <stops)" = 3
-rm profiles/6/owly; test "$(preferred_channel 0)" = 149
-
+mkdir -p profiles/6 profiles/44
+touch profiles/6/owly profiles/44/owly
+chmod +x profiles/6/owly profiles/44/owly
+""" + policy + guard + check + """
+# iw dev <if> info prints "channel N (F MHz), width: W MHz, center1: C MHz" for a connected station.
 iw() {
-    case "$3" in
-        link) echo "   freq: 2412"; echo "   SSID: Home Wi-Fi" ;;
-        info) echo "type managed" ;;
-        scan) cat results ;;
-        disconnect) echo "$2" >> releases ;;
+    case "$2" in
+        wlan0) [ -n "$w0" ] && echo "	channel 0 ($w0), width: $wd0 MHz, center1: $c0 MHz" ;;
+        wlan1) [ -n "$w1" ] && echo "	channel 0 ($w1), width: $wd1 MHz, center1: $c1 MHz" ;;
     esac
+    return 0
 }
-ip() { echo 'default via 192.168.1.1'; }
-wpa_cli() { echo "$4" > roam; echo OK; }
-prefer_wifi_24 2412 5240
-test "$(cat releases)" = wlan1
-prefer_wifi_24 5240 2437
-test "$(tail -1 releases)" = wlan0
-ip() { :; }
-prefer_wifi_24 2412 5240
-test "$(wc -l <releases)" = 2
-cat >results <<'SCAN'
-BSS 00:11:22:33:44:55(on wlan0)
-    last seen: 400 ms ago
-    freq: 2412
-    signal: -38.50 dBm
-    SSID: Home Wi-Fi Plus
-BSS 00:11:22:33:44:66(on wlan0)
-    last seen: 90000 ms ago
-    freq: 2412
-    signal: -45.50 dBm
-    SSID: Home Wi-Fi
-SCAN
-prefer_wifi_24 5240 ""
-test ! -e roam
-sed -i 's/90000/1000/' results
-prefer_wifi_24 5240 ""
-test "$(cat roam)" = 00:11:22:33:44:66
-ss() { echo "ESTAB 0 0 [addr%awdl0]:443 [peer]:500"; }
-rm roam
-prefer_wifi_24 5240 ""
-test ! -e roam
-test "$(wc -l <releases)" = 2
+w0=""; w1=""; wd0=0; wd1=0; c0=0; c1=0
+pick() { w0=$1; wd0=${2:-0}; c0=${3:-0}; preferred_channel; }
+test "$(pick '')" = 149                      # no Wi-Fi
+test "$(pick '2412 MHz' 20 2412)" = 149       # 2.4 GHz
+test "$(pick '5955 MHz' 160 6025)" = 149      # 6 GHz
+test "$(pick '5240 MHz' 80 5210)" = 44        # the owner's ch 48 at 80 MHz
+test "$(pick '5240 MHz' 40 5230)" = 44        # 44+48
+test "$(pick '5240 MHz' 20 5240)" = 6         # 48 alone: no shared block
+test "$(pick '5180 MHz' 0 0)" = 44            # width unknown: 80 MHz assumed
+test "$(pick '5745 MHz' 80 5775)" = 149
+test "$(pick '5805 MHz' 80 5775)" = 149       # 161, same block as 149
+test "$(pick '5500 MHz' 80 5530)" = 6         # DFS
+test "$(pick '5825 MHz' 20 5825)" = 6         # 165
+w1='5745 MHz'; wd1=80; c1=5775
+test "$(pick '5240 MHz' 80 5210)" = 6         # two 5 GHz links on different blocks
+test "$(pick '2412 MHz' 20 2412)" = 149
+w1=""
+rm profiles/44/owly; test "$(pick '5240 MHz' 80 5210)" = 149   # an old package without the 44 profile
+touch profiles/44/owly; chmod +x profiles/44/owly
+test "$(daemon_for 44)" = "$PWD/profiles/44/owly"
+test "$(daemon_for 149)" = "$PWD/owly"
+test "$(channel_of_exe /data/adb/o13/profiles/44/owly)" = 44
+test "$(channel_of_exe /data/adb/o13/owly)" = 149
+
+# Switching: the new channel must hold CHANNEL_STABLE seconds and no transfer may be open.
+CHANNEL_EVERY=10; CHANNEL_STABLE=20; MARK=mark
+log() { :; }
+stop_owly() { echo stopped >>stops; }
+ss() { return 1; }
+touch tcp tcp6
+CH=149; w0='5240 MHz'; wd0=80; c0=5210
+t=100; check_channel; test "$CH" = 149
+t=105; check_channel; test "$CH" = 149       # within CHANNEL_EVERY
+t=110; check_channel; test "$CH" = 149       # held 10 s
+echo "1: ABC:2242 DEF:FFFF 01" >tcp6
+t=130; check_channel; test "$CH" = 149       # held, but a transfer is open
+echo "1: ABC:2242 DEF:FFFF 0A" >tcp6
+t=140; check_channel; test "$CH" = 44
+test "$(wc -l <stops)" = 1
+# A short roam does not flap the channel.
+w0='5745 MHz'; c0=5775
+t=150; check_channel; w0='5240 MHz'; c0=5210
+t=160; check_channel; t=170; check_channel; t=200; check_channel
+test "$CH" = 44; test "$(wc -l <stops)" = 1
 """, text=True)
-print("Passed active 149, idle release, dual Wi-Fi, same-SSID roam and transfer guards")
+print("Passed channel policy (same block, DFS, 2.4/6 GHz, dual Wi-Fi) and stable switching")
 
 receive = speed[speed.index("start_receive()"):speed.index("# One finished measurement window at the current rate")]
 track = speed[speed.index("track_receive()"):speed.index("while :; do", speed.index("track_receive()"))]
@@ -219,55 +199,52 @@ end_receive; chan=6; start_receive; test "$ridx" = 0
 """, text=True)
 print("Passed 0.1 Mbps AWDL receive, ACK rollback and channel isolation")
 
-# Replay the opt-in and refusal paths with no network device or vendor command.
+# Replay width selection and refusal paths with no network device or vendor command.
 with TemporaryDirectory() as folder:
     subprocess.run(["sh", "-eu"], cwd=folder, check=True, input="""
 S=$PWD
-SEND_MARKER=$S/fast-send
-""" + speed[speed.index("WIDE=$S/wide"):speed.index("start_send() {")] + """
+""" + speed[speed.index("WIDE=$S/wide"):speed.index("# One line per send")] + """
 note() { :; }
 rate_of() { echo test; }
 set_width() { width=$1; }
 apply_rate() { last=$3; test "$3" = 0 || test "$accept" = 1; }
-mode=send; chan=149; t=100; marker_fresh=1; idx=5; accept=1
-echo sending >fast-send
-apply_send_width; test "$width:$last" = 0:0
-echo wide80 >fast-send
+wifi_link() { echo $link; }
+link=""; test "$(allowed_width)" = 2                 # no Wi-Fi
+link="2412 20 2412"; test "$(allowed_width)" = 2     # Wi-Fi on 2.4 GHz
+link="5240 80 5210"; test "$(allowed_width)" = 2
+link="5240 40 5230"; test "$(allowed_width)" = 1
+link="5240 0 0"; test "$(allowed_width)" = 2
+echo 0 >wide; test "$(allowed_width)" = 0; rm wide
+mode=send; chan=44; t=100; idx=5; accept=1; send_bw=2
 apply_send_width; test "$width:$last:$idx" = 2:2:5
-idx=2; apply_send_width; test "$idx" = 2
-marker_fresh=""; test "$(wanted_width)" = 0
-marker_fresh=1; mode=discover; test "$(wanted_width)" = 0
+mode=discover; test "$(wanted_width)" = 0
 mode=receive; test "$(wanted_width)" = 0
 mode=send; chan=6; test "$(wanted_width)" = 0
-chan=149; accept=0
-apply_send_width; test "$width:$last" = 0:0
+chan=149; test "$(wanted_width)" = 2
+accept=0; apply_send_width; test "$width:$last" = 0:0
 t=699; test "$(wanted_width)" = 0
 t=700; test "$(wanted_width)" = 2
-echo 1 >wide; test "$(wanted_width)" = 1
-rm wide fast-send; test "$(wanted_width)" = 0
+send_bw=1; test "$(wanted_width)" = 1
 """, text=True)
-print("Passed wide upload selection, stale marker, fallback and cooldown checks")
+print("Passed 80 MHz selection from Wi-Fi's width, refusal and cooldown checks")
 
 with TemporaryDirectory() as folder:
     subprocess.run(["sh", "-eu"], cwd=folder, check=True, input="""
 NET=$PWD; mkdir -p wlan0/statistics
 note() { echo "$*" >>samples; }
-""" + speed[speed.index("sample_coexistence() {"):speed.index("start_send() {")] + """
-marker_fresh=1; t=10; tx=5000000000
+width_name() { echo 80MHz; }
+""" + speed[speed.index("low9() {"):speed.index("counter() {")] + speed[speed.index("wifi_rx_bytes()"):speed.index("start_send() {")] + """
 echo 6000000000 >wlan0/statistics/rx_bytes
-sample_coexistence
-t=15; tx=5075000000; echo 6000125000 >wlan0/statistics/rx_bytes
-sample_coexistence
-grep -q 'wlan0_rx=25000 B/s awdl0_tx=15000000 B/s' samples
-t=20; tx=0; sample_coexistence
-t=25; marker_fresh=""; sample_coexistence
-t=30; marker_fresh=1; sample_coexistence
-test "$(wc -l <samples)" -eq 1
+t=10; send_t0=10; send_tx0=$(low9 5000000000); send_wifi0=$(wifi_rx_bytes); best=40000000; idx=5; chan=44; width=2
+t=20; tx9=$(low9 5350000000); echo 6000250000 >wlan0/statistics/rx_bytes
+send_summary
+grep -q 'send 10s: awdl 35000 kB/s avg, peak 40000 kB/s, step 5, 80MHz on ch 44; Wi-Fi rx 25 kB/s' samples
+t=21; send_t0=21; send_summary; test "$(wc -l <samples)" -eq 1
 """, text=True)
 assert download_mbps("6000000000", "6000062500", 5) == 0.1
 assert download_mbps("6000000000", "10", 5) == "NA"
 assert download_mbps("NA", "10", 5) == "NA"
-print("Passed concurrent counter, reset and transfer boundary checks")
+print("Passed per-send summary across counter wrap")
 
 assert "set power_save" not in speed and "station_awake" not in speed
 print("No station power-save control in the bundled watcher")
@@ -281,13 +258,14 @@ mkdir bin wonder0
 echo 17 >wonder0/ifindex
 cat >bin/speed-vcmd <<'SH'
 #!/bin/sh
-test "$1 $2 $3" = "wonder0 1 5745" || exit 1
+test "$1 $2 $3" = "wonder0 1 $FREQ" || exit 1
 echo "$4" >>calls
 SH
 chmod +x bin/speed-vcmd
 note() { echo "$*" >>log; }
 iw() { echo "Interface wonder0 channel $channel ($freq MHz), width: $actual MHz, center1: 5775 MHz"; }
 """ + speed[speed.index("WIDE=$S/wide"):speed.index("apply_send_width() {")] + """
+export FREQ=5745
 session=17:ok; t=100; chan=149; channel=149; freq=5745; actual=20
 set_width 2
 t=105; set_width 2
@@ -311,3 +289,18 @@ session=23:ok; channel=6; freq=2437
 test "$(wc -l <calls)" = 3
 """, text=True)
 print("Passed native 149 width readback, drift, cancellation and interface guards")
+
+with TemporaryDirectory() as folder:
+    subprocess.run(["sh", "-eu"], cwd=folder, check=True, input="""
+S=$PWD; NET=$PWD; MODDIR=$PWD; OUT=$PWD/log
+mkdir bin wonder0; echo 17 >wonder0/ifindex
+printf '#!/bin/sh\\ntest "$1 $2 $3" = "wonder0 1 5220" || exit 1\\necho "$4" >>calls\\n' >bin/speed-vcmd
+chmod +x bin/speed-vcmd
+note() { :; }
+iw() { echo "Interface wonder0 channel 44 (5220 MHz), width: $actual MHz, center1: 5210 MHz"; }
+""" + speed[speed.index("WIDE=$S/wide"):speed.index("apply_send_width() {")] + """
+session=17:ok; t=100; chan=44; actual=20
+set_width 2; test "$(cat calls)" = 2
+actual=80; t=110; set_width 2; test "$confirmed_width" = 2
+""", text=True)
+print("Passed channel 44 width request")

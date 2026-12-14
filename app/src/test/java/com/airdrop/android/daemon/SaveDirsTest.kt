@@ -64,10 +64,15 @@ class WifiBandTest {
     }
 
     @Test fun onlyDifferentChannelsOnTheSameBandConflict() {
-        for (mhz in listOf(5180, 5240, 5500, 5805)) {
+        for (mhz in listOf(5180, 5240, 5500)) {
             assertEquals(true, WifiBand.conflicts(mhz, 149))
             assertEquals(false, WifiBand.conflicts(mhz, 6))
         }
+        // The same 80 MHz block needs no channel hop.
+        for (mhz in listOf(5180, 5220, 5240)) assertEquals(false, WifiBand.conflicts(mhz, 44))
+        for (mhz in listOf(5745, 5805)) assertEquals(false, WifiBand.conflicts(mhz, 149))
+        assertEquals(true, WifiBand.conflicts(5745, 44))
+        assertEquals(44, RadioInstaller.parseRadios("W 5240\nE /data/adb/o13/profiles/44/owly").airdropChannel)
         for (mhz in listOf(2412, 2462)) {
             assertEquals(true, WifiBand.conflicts(mhz, 6))
             assertEquals(false, WifiBand.conflicts(mhz, 149))

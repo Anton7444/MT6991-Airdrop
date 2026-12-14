@@ -42,10 +42,10 @@ jobs:
           prop = z.read("module.prop").decode()
           got = re.search(r"^version=(.+)$", prop, re.M).group(1)
           assert got == want, f"module.prop version {got} != radio source version {want}"
-          for name in ("owly", "profiles/6/owly"):
+          for name in ("owly", "profiles/6/owly", "profiles/44/owly"):
               site = z.read(name)[0x4B8644:0x4B8648].hex()
               assert site == "14008052", f"{name}: stored-archive patch missing ({site})"
-          for name in ("bin/owly-watch.sh", "bin/speed-watch.sh", "bin/stack.sh", "bin/remove.sh", "service.sh"):
+          for name in ("bin/owly-watch.sh", "bin/speed-watch.sh", "bin/stack.sh", "bin/remove.sh", "bin/channel.sh", "service.sh"):
               src = name.split("/")[-1]
               assert z.read(name) == open(f"app/src/main/radio/{src}", "rb").read(), f"{name} is stale; rerun package-mt6991.py"
           print("radio package ok:", got)
