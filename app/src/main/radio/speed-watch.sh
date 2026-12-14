@@ -507,7 +507,12 @@ while :; do
         case "$event" in *'session up as'*) session_ok=1 ;; *) session_ok="" ;; esac
     fi
 
-    if [ "$session" != "$previous_session" ]; then reset_session; fi
+    if [ "$session" != "$previous_session" ]; then
+        reset_session
+        # A rebuilt awdl0 counts from 0 again: the share panel must not keep the old interface's count.
+        settings put global airdrop_awdl_tx "$tx" 2>/dev/null
+        published_tx=$tx
+    fi
     read_send_marker
     track_receive
     track_send

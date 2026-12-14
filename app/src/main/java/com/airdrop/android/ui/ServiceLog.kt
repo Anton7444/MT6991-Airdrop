@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -303,13 +302,8 @@ fun HealthCard(health: Hub.Health, airdropOn: Boolean, onShowLog: () -> Unit) {
                 )
             }
             if (bad && health != Hub.Health.Outdated) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(modifier = Modifier.weight(1f), onClick = Hub::checkHealthNow) {
-                        Text(stringResource(R.string.health_check), maxLines = 1)
-                    }
-                    FilledTonalButton(modifier = Modifier.weight(1f), onClick = onShowLog) {
-                        Text(stringResource(R.string.radio_log), maxLines = 1)
-                    }
+                FilledTonalButton(modifier = Modifier.fillMaxWidth(), onClick = onShowLog) {
+                    Text(stringResource(R.string.radio_log), maxLines = 1)
                 }
             }
         }

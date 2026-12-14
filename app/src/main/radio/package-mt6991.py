@@ -130,6 +130,33 @@ def patient_ask(daemon: bytes) -> bytes:
     pack_into("<Q", patched, ASK_TIMEOUT, 120)
     return bytes(patched)
 
+# Receiving, archive::extract::Rules::check takes a file only with a link count
+# below 2 ("cmp w9, #2" before the mode test). iOS gives a shared folder's
+# AppleDouble sidecar ("._Folder") the folder's own link count, so every folder
+# from an iPhone failed with "isn't a plain file or directory". The archive is
+# odc cpio, where each link carries its own data, so a linked file is simply
+# written as a file of its own: the bound becomes 0xfff.
+LINK_SITE = 0x49968C  # vaddr 0x89968C
+LINK_OLD, LINK_NEW = "3f 09 00 71", "3f fd 3f 71"  # cmp w9, #0x2 -> cmp w9, #0xfff
+
+def linked_entries(daemon: bytes) -> bytes:
+    site = daemon[LINK_SITE : LINK_SITE + 4]
+    if site == bytes.fromhex(LINK_NEW):
+        return daemon
+    if site != bytes.fromhex(LINK_OLD):
+        raise ValueError("Unexpected link-count test in the daemon")
+    patched = bytearray(daemon)
+    patched[LINK_SITE : LINK_SITE + 4] = bytes.fromhex(LINK_NEW)
+    return bytes(patched)
+
+def single_links(daemon: bytes) -> bytes:
+    """The daemon as built, before linked_entries."""
+    if daemon[LINK_SITE : LINK_SITE + 4] != bytes.fromhex(LINK_NEW):
+        return daemon
+    original = bytearray(daemon)
+    original[LINK_SITE : LINK_SITE + 4] = bytes.fromhex(LINK_OLD)
+    return bytes(original)
+
 def hasty_ask(daemon: bytes) -> bytes:
     """The daemon as built, before patient_ask."""
     if unpack_from("<Q", daemon, ASK_TIMEOUT)[0] != 120:
@@ -160,8 +187,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.35-mt6991",
-        "versionCode=135",
+        "version=1.0.36-mt6991",
+        "versionCode=136",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -217,7 +244,7 @@ def main() -> None:
     staged = asset.with_suffix(".zip.new")
     try:
         with ZipFile(asset) as old, ZipFile(staged, "w") as new:
-            daemon = patient_ask(shared_storage_outbox(own_name_key(stored_archives(restore_wifi_policy(unstored(private_outbox(system_name_key(hasty_ask(old.read("owly"))))))))))
+            daemon = linked_entries(patient_ask(shared_storage_outbox(own_name_key(stored_archives(restore_wifi_policy(unstored(private_outbox(system_name_key(hasty_ask(single_links(old.read("owly"))))))))))))
             for entry in old.infolist():
                 if entry.filename.startswith("profiles/"):
                     continue

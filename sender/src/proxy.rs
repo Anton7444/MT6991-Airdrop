@@ -47,7 +47,13 @@ impl Policy {
             return true;
         }
         let (emails, phones) = identity::record_hashes(sender);
-        emails.iter().chain(&phones).any(|h| self.contacts.contains(h))
+        // Our own Apple ID on another device: a record without altDsID still
+        // carries the same validated email and phone hashes as ours.
+        let (own_emails, own_phones) = identity::record_hashes(&self.record);
+        emails
+            .iter()
+            .chain(&phones)
+            .any(|h| self.contacts.contains(h) || own_emails.contains(h) || own_phones.contains(h))
     }
 }
 
@@ -440,6 +446,16 @@ mod tests {
     async fn own_apple_id_is_a_contact() {
         let sender: &[u8] = b"<key>altDsID</key><string>111.me</string>";
         let (got, _) = run(policy(true, &[]), chunked("/Discover", &body(Some(sender))), 1).await;
+        assert_eq!(count(&got, b"HTTP/1.1 200"), 1);
+    }
+
+    #[tokio::test]
+    async fn own_hashes_are_a_contact() {
+        let hash = "d".repeat(64);
+        let mine = format!("<key>ValidatedEmailHashes</key><array><string>{hash}</string></array>");
+        let sender = format!("<key>ValidatedPhoneHashes</key><array/><key>ValidatedEmailHashes</key><array><string>{hash}</string></array>");
+        let own = Policy { record: mine.into_bytes(), contacts_only: true, contacts: HashSet::new() };
+        let (got, _) = run(own, chunked("/Discover", &body(Some(sender.as_bytes()))), 1).await;
         assert_eq!(count(&got, b"HTTP/1.1 200"), 1);
     }
 

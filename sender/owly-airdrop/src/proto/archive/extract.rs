@@ -219,19 +219,27 @@ impl Rules {
             return Ok(Item::Root);
         }
         let path = RelPath::parse(&entry.name)?;
+        let listed = self
+            .allowed
+            .iter()
+            .any(|a| path == a.path && a.is_directory == entry.is_dir());
+        // UP-7a: an AppleDouble sidecar is read past and never written, so its
+        // type does not matter. iOS marks some (a shared folder's own `._name`)
+        // with a link count above one or as a non-regular entry; refusing
+        // those failed the whole receive.
+        if !listed && !entry.is_dir() && self.is_sidecar(&path) {
+            if !self.seen.insert(path) {
+                return Err(Error::Duplicate(entry.name.clone()));
+            }
+            return Ok(Item::Skip);
+        }
         let unsupported = || Error::Unsupported(entry.name.clone());
         // SEC-1: plain files and directories only. A file with other links is
         // a hard link, whose data may be in another entry.
         if !(entry.is_file() && entry.nlink <= 1 || entry.is_dir() && entry.size == 0) {
             return Err(unsupported());
         }
-        let listed = self
-            .allowed
-            .iter()
-            .any(|a| path == a.path && a.is_directory == entry.is_dir());
-        let item = if !listed && entry.is_file() && self.is_sidecar(&path) {
-            Item::Skip
-        } else if listed || self.is_inside_directory(&path) {
+        let item = if listed || self.is_inside_directory(&path) {
             if entry.is_dir() {
                 Item::Dir(path.clone())
             } else {
@@ -386,6 +394,21 @@ mod tests {
         let mut hard = entry("./x", MODE_FILE | 0o644, 3);
         hard.nlink = 2;
         assert!(matches!(r.check(&hard), Err(Error::Unsupported(_))));
+    }
+
+    // spec: UP-7a. iOS sends a shared folder's own sidecar with a link count
+    // above one; it is skipped, not a reason to fail the receive.
+    #[test]
+    fn skips_sidecars_of_any_type() {
+        let mut r = rules(&[("Folder", true), ("a.txt", false)]);
+        let mut linked = entry("./._Folder", MODE_FILE | 0o644, 4);
+        linked.nlink = 2;
+        assert_eq!(r.check(&linked), Ok(Item::Skip));
+        assert_eq!(r.check(&entry("./._a.txt", 0o120777, 4)), Ok(Item::Skip));
+        assert!(matches!(r.check(&linked), Err(Error::Duplicate(_))));
+        let mut dir = entry("./._b", MODE_DIR | 0o755, 0);
+        dir.nlink = 2;
+        assert!(r.check(&dir).is_err());
     }
 
     // spec: UP-7, UP-7a

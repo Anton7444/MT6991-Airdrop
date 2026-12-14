@@ -954,7 +954,10 @@ object Island {
 
     private fun onEvent(raw: Event, fromApp: Boolean) {
         if (raw is Event.Transfer && raw.out.active && cancelledSend(raw.out.mac)) return
-        val e = if (raw is Event.Transfer) {
+        // Progress the app reports (its own streamed and Apple ID sends) counts bytes the socket took, which is
+        // already what went out. Only the daemon's count runs ahead of the radio (it reads into a spool) and is
+        // held back to the radio's byte counter. Clamping the app's count too showed 28% at 66%.
+        val e = if (raw is Event.Transfer && !fromApp) {
             val o = raw.out
             Event.Transfer(o.copy(sent = WireProgress.sent(o.mac, o.active, o.state == SendState.Sending, o.sent, o.total)))
         } else raw

@@ -157,7 +157,6 @@
     <string name="health_noroot">需要 Root 權限</string>
     <string name="health_radiodown">AirDrop 服務無法啟動</string>
     <string name="health_share">OnePlus Share 沒有回應</string>
-    <string name="health_check">重新檢查</string>
     <string name="log_loading">正在讀取服務日誌…</string>
     <string name="log_refresh">重新整理</string>
     <string name="restart_share">重新啟動 OnePlus Share</string>
