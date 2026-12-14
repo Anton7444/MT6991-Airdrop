@@ -92,7 +92,7 @@ object SharePanel {
                 } }
                 call(d, "F", name); call(d, "D", System.currentTimeMillis())
             }
-            peers.keys.removeAll { it !in shown && it !in outgoing }
+            peers.keys.removeAll { it !in shown && !outgoing.containsKey(it) }
         }
         refresh()
     }
