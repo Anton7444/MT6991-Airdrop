@@ -380,6 +380,20 @@ object RadioInstaller {
         return blocks
     }
 
+    /**
+     * Empties the service logs. The daemon log keeps its last session lines: the watchdog reads them to know
+     * a session is up, and an empty log would look like a lost session and restart the stack.
+     */
+    fun clearLogs() {
+        DiagLog.clear()
+        su(
+            "S=/data/adb/owly; for f in \$S/stack/watch.log \$S/stack/speed-watch.log \$S/stack/radio.log \$S/stack/stack.log \$S/stderr.log; do " +
+                "[ -f \"\$f\" ] && : > \"\$f\"; done; " +
+                "D=\$S/daemon.log; [ -f \$D ] && grep -a -e 'session up as' -e 'session down' \$D | tail -n 4 > \$D.tmp && cat \$D.tmp > \$D; rm -f \$D.tmp",
+            20,
+        )
+    }
+
     fun log(): String = su(
         "echo '== su'; id; echo; " +
             "echo '== process'; ps -A | grep -E ' owly\$'; echo; " +

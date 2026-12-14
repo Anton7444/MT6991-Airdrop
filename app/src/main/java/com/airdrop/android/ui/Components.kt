@@ -182,19 +182,20 @@ fun RadarHero(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    Text(
-                        when {
-                            !enabled && mode == ReceiveMode.ContactsOnly && !identity -> stringResource(R.string.hero_contacts_noid_sub)
-                            !enabled -> stringResource(R.string.hero_off_sub)
-                            status.failed -> stringResource(R.string.hero_failed_sub, status.error.ifBlank { "-" })
-                            !connected -> stringResource(R.string.hero_noradio_sub)
-                            status.on && mode == ReceiveMode.Everyone && everyoneLeftMs > 0 ->
-                                stringResource(R.string.hero_everyone_sub, shownName, ((everyoneLeftMs + 59_999) / 60_000).toInt())
-                            status.on && mode == ReceiveMode.ContactsOnly -> stringResource(R.string.hero_contacts_sub, shownName)
-                            status.on && mode == ReceiveMode.Off -> stringResource(R.string.hero_sending_sub)
-                            status.on -> stringResource(R.string.hero_on_sub, shownName)
-                            else -> stringResource(R.string.hero_starting_sub)
-                        },
+                    val sub = when {
+                        !enabled && mode == ReceiveMode.ContactsOnly && !identity -> stringResource(R.string.hero_contacts_noid_sub)
+                        !enabled -> ""
+                        status.failed -> stringResource(R.string.hero_failed_sub, status.error.ifBlank { "-" })
+                        !connected -> stringResource(R.string.hero_noradio_sub)
+                        status.on && mode == ReceiveMode.Everyone && everyoneLeftMs > 0 ->
+                            stringResource(R.string.hero_everyone_sub, shownName, ((everyoneLeftMs + 59_999) / 60_000).toInt())
+                        status.on && mode == ReceiveMode.ContactsOnly -> stringResource(R.string.hero_contacts_sub, shownName)
+                        status.on && mode == ReceiveMode.Off -> stringResource(R.string.hero_sending_sub)
+                        status.on -> stringResource(R.string.hero_on_sub, shownName)
+                        else -> stringResource(R.string.hero_starting_sub)
+                    }
+                    if (sub.isNotEmpty()) Text(
+                        sub,
                         style = MaterialTheme.typography.bodyMedium,
                         color = onHero.copy(alpha = 0.85f),
                     )

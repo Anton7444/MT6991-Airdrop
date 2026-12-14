@@ -319,7 +319,8 @@ fun StatusCard(connected: Boolean, status: Event.Status) {
     var bundledRadio by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { bundledRadio = withContext(Dispatchers.IO) { RadioInstaller.bundledVersion(ctx) } }
     val installedRadio = moduleVersion ?: status.version
-    val radioOutdated = connected && bundledRadio != null && installedRadio.isNotBlank() && installedRadio != bundledRadio
+    // The daemon reports its own version, not the package's: compare only what root read from module.prop.
+    val radioOutdated = connected && bundledRadio != null && moduleVersion != null && moduleVersion != bundledRadio
     val kernelOk = kernel.startsWith("6.6.118")
     val live = tick
     val granted = android.content.pm.PackageManager.PERMISSION_GRANTED

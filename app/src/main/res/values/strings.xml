@@ -9,7 +9,6 @@
     <string name="hero_noradio">AirDrop service is off</string>
     <string name="hero_noradio_sub">The switch is on. If this stays here, install the service in Settings.</string>
     <string name="hero_off">AirDrop is off</string>
-    <string name="hero_off_sub">Receiving is off. Sending still works: the radio starts only while you send.</string>
     <string name="hero_on">AirDrop is on</string>
     <string name="hero_on_sub">Visible as %1$s.</string>
     <string name="hero_starting">Starting AirDrop…</string>
@@ -228,4 +227,6 @@
     <string name="wifi_idle_fast">Fast receiving while idle</string>
     <string name="wifi_idle_fast_on">AirDrop stays on the 5 GHz channel it shares with Wi-Fi. Receiving is fast, but Wi-Fi is slower even when nothing is sent.</string>
     <string name="wifi_idle_fast_off">While idle AirDrop waits on 2.4 GHz so Wi-Fi keeps its full speed; it moves to 5 GHz as soon as you search or send. Files sent to you arrive at about 4 MB/s.</string>
+    <string name="log_clear">Clear log</string>
+    <string name="log_cleared">Log cleared</string>
 </resources>

@@ -9,7 +9,6 @@
     <string name="hero_noradio">AirDrop 服务未运行</string>
     <string name="hero_noradio_sub">开关已打开。如果一直停在这里，请到设置里安装服务。</string>
     <string name="hero_off">AirDrop 未开启</string>
-    <string name="hero_off_sub">接收已关闭。仍可发送：只有发送时才会启动无线电。</string>
     <string name="hero_on">AirDrop 已开启</string>
     <string name="hero_on_sub">显示为 %1$s。</string>
     <string name="hero_starting">正在开启 AirDrop…</string>
@@ -228,4 +227,6 @@
     <string name="wifi_idle_fast">空闲时保持快速接收</string>
     <string name="wifi_idle_fast_on">AirDrop 一直留在与 Wi-Fi 共用的 5 GHz 信道。接收较快，但即使没有传输，Wi-Fi 也会变慢。</string>
     <string name="wifi_idle_fast_off">空闲时 AirDrop 在 2.4 GHz 等待，Wi-Fi 保持全速；一开始搜索或发送就会切到 5 GHz。别人发给你的文件约 4 MB/s。</string>
+    <string name="log_clear">清除日志</string>
+    <string name="log_cleared">已清除日志</string>
 </resources>

@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -136,6 +137,17 @@ fun ServiceLogScreen(onClose: () -> Unit) {
                         actions = {
                             IconButton(enabled = !loading, onClick = { round++ }) {
                                 Icon(Icons.Rounded.Refresh, stringResource(R.string.log_refresh))
+                            }
+                            IconButton(enabled = !loading, onClick = {
+                                loading = true
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { runCatching { RadioInstaller.clearLogs() } }
+                                    expanded.clear()
+                                    android.widget.Toast.makeText(context, context.getString(R.string.log_cleared), android.widget.Toast.LENGTH_SHORT).show()
+                                    round++
+                                }
+                            }) {
+                                Icon(Icons.Rounded.DeleteSweep, stringResource(R.string.log_clear))
                             }
                             IconButton(enabled = raw != null, onClick = {
                                 raw?.let { clipboard.setText(AnnotatedString(it)) }
