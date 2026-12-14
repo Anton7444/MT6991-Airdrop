@@ -2,7 +2,7 @@
 
 # MT6991-Airdrop
 
-为搭载联发科 MT6991（天玑 9400+）的一加 / OPPO 设备带来 AirDrop。通过原厂 Wi-Fi 芯片与 Apple 设备互传文件，附带控制中心开关、系统分享应用里的实时活动卡片、真实的传输进度，以及让普通 Wi-Fi 在 AirDrop 运行时仍能正常使用的协调策略。
+搭载联发科 MT6991（天玑 9400+）的一加或 OPPO 设备，可通过原厂 Wi-Fi 芯片与 Apple 设备互传文件，并在控制中心开启或关闭 AirDrop。
 
 | 设备 | 型号 | 状态 |
 | --- | --- | --- |
@@ -51,3 +51,20 @@
 GPL-3.0，详见 `LICENSE`。无线电包内含第三方组件，各自适用其许可证，列于 `NOTICE`。
 
 本软件会以 Root 身份加载内核模块并修改系统设置，使用风险自负。
+
+## AirDrop 仅限联系人（实验性功能）
+
+1. 在“设置”的 Apple ID 身份卡片中，选择从自己的 Mac 导出的 `certificate.pem`、`key.pem` 和 `validation_record.cms`。如果私钥已加密，只需输入私钥密码，无需输入 Apple 账户密码。请勿将证书、私钥或密码上传到 GitHub 或聊天室。
+2. 开启 AirDrop，在 Android 分享菜单中选择本应用的 AirDrop 选项。如果对方启用了“仅限联系人”，对方的通讯录中需要有你的 Apple 账户邮箱或电话号码。
+3. 如需筛选接收请求，请导入 `.vcf` 文件并开启“只接收联系人”。同一 Apple 账户的设备也可以匹配。重新导入会替换本地联系人哈希列表。建议使用带国家或地区代码的电话号码。
+4. 确认筛选功能正在运行。该功能会比对发送方提供的数据，但不会验证 Apple 签名。如果系统不支持筛选或筛选进程停止，仍可能收到陌生人的请求。接受前请核实发送方身份。
+5. 移除身份和联系人后，应用会清除本地身份和联系人哈希。请自行保管原始导出文件。解密后的私钥存放在应用私有目录中，拥有 Root 权限的进程仍可能读取。
+
+如需在本地编译支持联系人功能的 APK，请先在 Linux 上安装 Rust 稳定版和 `gcc-aarch64-linux-gnu`，再从项目根目录执行以下命令。
+
+    rustup target add aarch64-unknown-linux-musl
+    cargo test --locked --manifest-path sender/Cargo.toml
+    bash sender/build.sh
+    ./gradlew testDebugUnitTest assembleDebug
+
+GitHub Actions 会编译 arm64 辅助程序，并确认 APK 中的可执行文件与编译结果完全一致。

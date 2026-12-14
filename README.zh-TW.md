@@ -2,7 +2,7 @@
 
 # MT6991-Airdrop
 
-為搭載聯發科 MT6991（天璣 9400+）的一加 / OPPO 裝置帶來 AirDrop。透過原廠 Wi-Fi 晶片與 Apple 裝置互傳檔案，附帶控制中心開關、系統分享程式裡的即時活動卡片、真實的傳輸進度，以及讓一般 Wi-Fi 在 AirDrop 運作時仍能正常使用的協調策略。
+搭載聯發科 MT6991（天璣 9400+）的一加或 OPPO 裝置，可透過原廠 Wi-Fi 晶片與 Apple 裝置互傳檔案，並在控制中心開啟或關閉 AirDrop。
 
 | 裝置 | 型號 | 狀態 |
 | --- | --- | --- |
@@ -60,4 +60,13 @@ GPL-3.0，詳見 `LICENSE`。無線電套件內含第三方元件，各自適用
 4. 請確認篩選顯示「運作中」。此功能比對來自傳送端的資料，沒有驗證 Apple 的簽章。系統不支援篩選或篩選程序停止時，原服務仍可能收到陌生人的請求，接受前請核對來源。
 5. 「移除身份和聯絡人」會清除 App 內的身分和通訊錄雜湊，原始匯出檔需自行保管。解密後的私鑰位於 App 私有目錄，具 root 權限的程序仍可能讀取。
 
-此版本採用 Mac 匯入流程，無須輸入 Apple 帳號密碼。手動建構前請依英文 README 編譯 arm64 輔助程式。
+從 Mac 匯入身分時，不需要輸入 Apple 帳號密碼。
+
+若要在本機編譯支援聯絡人功能的 APK，請先在 Linux 上安裝 Rust 穩定版和 `gcc-aarch64-linux-gnu`，再從專案根目錄執行以下指令。
+
+    rustup target add aarch64-unknown-linux-musl
+    cargo test --locked --manifest-path sender/Cargo.toml
+    bash sender/build.sh
+    ./gradlew testDebugUnitTest assembleDebug
+
+GitHub Actions 會編譯 arm64 輔助程式，並確認 APK 內的執行檔與編譯結果完全一致。
