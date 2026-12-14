@@ -1182,6 +1182,25 @@ fun RadioCard(advanced: Boolean = false, outdated: Boolean = false) {
             if (primary) Button(enabled = !busy, modifier = Modifier.weight(1f), onClick = onInstall, content = buttonContent)
             else FilledTonalButton(enabled = !busy, modifier = Modifier.weight(1f), onClick = onInstall, content = buttonContent)
         }
+        if (advanced) {
+            val follow by Hub.followShare.collectAsStateWithLifecycle()
+            val independent by Hub.independentRadio.collectAsStateWithLifecycle()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.follow_share), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        stringResource(when {
+                            !independent -> R.string.follow_share_upgrade
+                            follow -> R.string.follow_share_on
+                            else -> R.string.follow_share_off
+                        }),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = follow, onCheckedChange = Hub::setFollowShare, enabled = !busy)
+            }
+        }
         TextButton(onClick = { showLog = true }) {
             Text(stringResource(R.string.radio_log))
         }

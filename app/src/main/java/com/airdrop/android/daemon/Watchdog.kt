@@ -68,13 +68,18 @@ internal object ShareMode {
      * [oddForMs] is how long the two have disagreed (null when this is the first sighting), [sinceToggleMs] how
      * long ago the user last used the switch, [recentFixes] how often mode 1 was restored in [FIX_WINDOW_MS].
      */
-    fun decide(switchOn: Boolean, share: Int, oddForMs: Long?, sinceToggleMs: Long, recentFixes: Int): Action = when {
+    /**
+     * [legacy]: the service reads oshare_state, which the user also sets in OnePlus Share, so a change there is
+     * followed. Otherwise [share] is the service's own airdrop_live, written only by this app, its watchdog and
+     * the daemon (which raises it for a send): it is put back, never followed.
+     */
+    fun decide(switchOn: Boolean, share: Int, oddForMs: Long?, sinceToggleMs: Long, recentFixes: Int, legacy: Boolean = true): Action = when {
         share < 0 || (share == 1) == switchOn -> Action.Agree
         // The switch writes the setting asynchronously, and the radio watchdog cycles it 1 -> 0 -> 1 on purpose.
         sinceToggleMs < SETTLE_MS -> Action.Agree
         oddForMs == null || oddForMs < SETTLE_MS -> Action.Wait
-        !switchOn -> Action.FollowOn
-        share == 0 -> Action.FollowOff
+        !switchOn -> if (legacy) Action.FollowOn else Action.Agree
+        legacy && share == 0 -> Action.FollowOff
         recentFixes >= FIX_MAX -> Action.GiveUp
         else -> Action.Restore
     }

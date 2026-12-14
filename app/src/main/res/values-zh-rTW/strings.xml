@@ -228,4 +228,8 @@
     <string name="wifi_idle_fast_off">閒置時 AirDrop 在 2.4 GHz 等待，Wi-Fi 保持全速；一開始搜尋或傳送就會切到 5 GHz。別人傳給你的檔案約 4 MB/s。</string>
     <string name="log_clear">清除記錄</string>
     <string name="log_cleared">已清除記錄</string>
+    <string name="follow_share">跟隨 OnePlus Share 接收模式</string>
+    <string name="follow_share_on">在任一 App 變更接收模式，另一邊也會同步。</string>
+    <string name="follow_share_off">AirDrop 會保留自己的接收模式。重新開啟同步時，會套用 OnePlus Share 目前的模式。</string>
+    <string name="follow_share_upgrade">請安裝或重新安裝 AirDrop 服務，才能分別設定兩邊的接收模式。</string>
 </resources>

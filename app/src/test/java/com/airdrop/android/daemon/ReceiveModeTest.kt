@@ -4,6 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ReceiveModeTest {
+    @Test fun shareSyncRequiresOptInAndIndependentRadio() {
+        assertEquals(false, ReceivePolicy.syncShare(false, true))
+        assertEquals(false, ReceivePolicy.syncShare(false, false))
+        assertEquals(false, ReceivePolicy.syncShare(true, false))
+        assertEquals(true, ReceivePolicy.syncShare(true, true))
+    }
+
     @Test fun receivingFollowsModeAndIdentity() {
         assertEquals(false, ReceivePolicy.receiving(ReceiveMode.Off, true))
         assertEquals(false, ReceivePolicy.receiving(ReceiveMode.ContactsOnly, false))
@@ -30,5 +37,11 @@ class ReceiveModeTest {
         assertEquals(ReceiveMode.ContactsOnly, ReceivePolicy.parse("ContactsOnly"))
         assertEquals(null, ReceivePolicy.parse("bogus"))
         assertEquals(null, ReceivePolicy.parse(null))
+    }
+
+    @Test fun oneplusShareChoiceMapsBothWays() {
+        for (m in ReceiveMode.entries) assertEquals(m, ReceivePolicy.fromShareValue(ReceivePolicy.shareValue(m)))
+        assertEquals(ReceiveMode.ContactsOnly, ReceivePolicy.fromShareValue(2))
+        assertEquals(null, ReceivePolicy.fromShareValue(-1))
     }
 }

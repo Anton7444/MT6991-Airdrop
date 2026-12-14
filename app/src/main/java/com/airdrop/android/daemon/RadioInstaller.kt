@@ -72,9 +72,27 @@ object RadioInstaller {
     /** The last part of the daemon log, enough for a few minutes of STATS lines. */
     fun daemonLogTail(): String = su("tail -c 60000 /data/adb/owly/daemon.log 2>/dev/null", 10)
 
-    /** Restarts the AirDrop session the way turning AirDrop off and on does: share mode 1 -> 0 -> 1. */
+    /**
+     * The setting that runs the daemon's session. Check the installed watchdog because two 1.0.37 builds exist. New radios read
+     * "airdrop_live", and "oshare_state" is only OnePlus Share's receive choice (0 off, 1 everyone, 2 contacts).
+     * An older or borrowed service still reads "oshare_state". Shell: sets K.
+     */
+    private const val LIVE_KEY_SH =
+        "K=oshare_state; grep -q airdrop_live $DIR/bin/owly-watch.sh 2>/dev/null && K=airdrop_live; "
+
+    const val LIVE_KEY = "airdrop_live"
+
+    /** Whether the installed service reads [LIVE_KEY], so OnePlus Share's setting is free to follow. */
+    fun usesLiveKey(): Boolean = su(LIVE_KEY_SH + "echo \$K", 10).trim() == LIVE_KEY
+
+    /** OnePlus Share's own receive choice: 0 off, 1 everyone (its ten minutes), 2 contacts only. */
+    fun setShareSetting(v: Int) {
+        suDetached("settings put system oshare_state $v")
+    }
+
+    /** Restarts the AirDrop session the way turning AirDrop off and on does: 1 -> 0 -> 1. */
     fun cycleShareState() {
-        suDetached("settings put system oshare_state 0; sleep 1; settings put system oshare_state 1")
+        suDetached(LIVE_KEY_SH + "settings put system \$K 0; sleep 1; settings put system \$K 1")
     }
 
     /** True while an install or reinstall is running; nothing else may start the stack then. */
@@ -171,7 +189,7 @@ object RadioInstaller {
     }
 
     fun setAirDropMode(on: Boolean) {
-        suDetached("settings put system oshare_state ${if (on) 1 else 0}")
+        suDetached(LIVE_KEY_SH + "settings put system \$K ${if (on) 1 else 0}")
     }
 
     fun provisionToken(ctx: Context, token: String) {
@@ -210,7 +228,7 @@ object RadioInstaller {
 
     @Synchronized
     fun start(enableAirDrop: Boolean = false) {
-        val on = if (enableAirDrop) "[ \"\$(settings get system oshare_state)\" = 1 ] || settings put system oshare_state 1; " else ""
+        val on = if (enableAirDrop) LIVE_KEY_SH + "[ \"\$(settings get system \$K)\" = 1 ] || settings put system \$K 1; " else ""
         suDetached(on + START_STACK)
     }
 
@@ -359,7 +377,7 @@ object RadioInstaller {
     fun quickLogs(): Map<String, List<String>> {
         val out = su(
             "S=/data/adb/owly; " +
-                "echo '@@ state'; echo \"oshare_state \$(settings get system oshare_state)\"; " +
+                "echo '@@ state'; echo \"oshare_state \$(settings get system oshare_state) airdrop_live \$(settings get system airdrop_live)\"; " +
                 "echo \"daemon \$(pidof owly || echo NOT RUNNING) \$(for p in \$(pidof owly); do readlink /proc/\$p/exe; done)\"; " +
                 "w=\$(cat \$S/stack/watch.pid 2>/dev/null); if [ -n \"\$w\" ] && kill -0 \"\$w\" 2>/dev/null; then echo \"watchdog \$w\"; else echo 'watchdog NOT RUNNING'; fi; " +
                 "echo \"wlan0 \$(iw dev wlan0 info 2>/dev/null | grep -E 'channel' | head -1)\"; " +
@@ -400,7 +418,7 @@ object RadioInstaller {
             "echo '== socket'; grep -a owly-android /proc/net/unix | head -3; echo; " +
             "for p in \$(pidof owly); do echo \"== owly \$p\"; grep -E '^(State|VmRSS)' /proc/\$p/status; " +
             "cat /proc/\$p/cgroup; echo \"oom_score_adj \$(cat /proc/\$p/oom_score_adj)\"; done; echo; " +
-            "echo '== share mode'; settings get system oshare_state; echo; " +
+            "echo '== share mode'; echo \"oshare_state \$(settings get system oshare_state) airdrop_live \$(settings get system airdrop_live)\"; echo; " +
             "echo '== watchdog process'; w=\$(cat /data/adb/owly/stack/watch.pid 2>/dev/null); " +
             "if [ -n \"\$w\" ] && kill -0 \"\$w\" 2>/dev/null; then echo \"running \$w\"; cat /proc/\$w/cgroup; " +
             "else echo \"NOT RUNNING (pid file: \${w:-none})\"; fi; " +

@@ -34,6 +34,8 @@ with ZipFile(radio.parent / "assets/radio-mt6991.zip") as archive:
             daemons.append(profile)
     assert not any(n.startswith("profiles/48/") for n in archive.namelist()), "no 48 profile"
     for daemon in daemons:
+        assert daemon.count(b"systemairdrop_live/system/bin/cmd") == 3
+        assert b"systemoshare_state/system/bin/cmd" not in daemon
         assert daemon[0x4B8644:0x4B8648].hex() == "14008052", "stored-archive patch"
         assert daemon[0x49968C:0x499690].hex() == "3ffd3f71", "linked-entry patch"
         # An iPhone answers /Ask only after its owner taps Accept (see patient_ask).

@@ -324,7 +324,7 @@ object Island {
         )
         for (m in specs) {
             module.hook(m).intercept(XposedInterface.Hooker { chain ->
-                if (nativeReceiving() || chain.getArg(1) != SHARE_STATE_KEY) return@Hooker chain.proceed()
+                if (nativeReceiving() || chain.getArg(1) != SHARE_STATE_KEY || liveKeyInUse()) return@Hooker chain.proceed()
                 val v = chain.getArg(2)
                 val shown = v?.toString()
                 noteWriter(shown)
@@ -359,6 +359,14 @@ object Island {
         .joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}" }
         .ifEmpty { "unknown" }
 
+    /**
+     * The service reads its own airdrop_live (radio 1.0.37+): oshare_state is then only OnePlus Share's receive
+     * choice and must not be held at 1 for a transfer. Absent until the app or the watchdog first writes it.
+     */
+    private fun liveKeyInUse(): Boolean = runCatching {
+        android.provider.Settings.System.getString(app.contentResolver, "airdrop_live") != null
+    }.getOrDefault(false)
+
     private fun writeShareState(cr: android.content.ContentResolver, v: Int) {
         runCatching { android.provider.Settings.System.putInt(cr, SHARE_STATE_KEY, v) }
     }
@@ -390,7 +398,7 @@ object Island {
         if (nativeReceiving()) return
         lastShareSeen = shareState
         when (lastShareSeen) {
-            2 -> if (inFlight()) {
+            2 -> if (inFlight() && !liveKeyInUse()) {
                 module.log(android.util.Log.INFO, Module.TAG, "mode dropped to contacts mid-transfer, holding 1", null)
                 putShareState(1)
             }

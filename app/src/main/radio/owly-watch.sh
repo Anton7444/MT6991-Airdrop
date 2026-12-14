@@ -87,11 +87,11 @@ restore_tcp() {
 }
 
 set_state() {
-    settings put system oshare_state "$1" 2>/dev/null
-    [ "$(settings get system oshare_state 2>/dev/null)" = "$1" ] && return 0
-    /system/bin/su -c "settings put system oshare_state $1" >/dev/null 2>&1
-    [ "$(settings get system oshare_state 2>/dev/null)" = "$1" ] && return 0
-    log "ERROR could not write oshare_state=$1"
+    settings put system airdrop_live "$1" 2>/dev/null
+    [ "$(settings get system airdrop_live 2>/dev/null)" = "$1" ] && return 0
+    /system/bin/su -c "settings put system airdrop_live $1" >/dev/null 2>&1
+    [ "$(settings get system airdrop_live 2>/dev/null)" = "$1" ] && return 0
+    log "ERROR could not write airdrop_live=$1"
     return 1
 }
 
@@ -142,10 +142,10 @@ wait_session() {
 }
 
 nudge_session() {
-    log "no session while AirDrop is on; cycling oshare_state"
+    log "no session while AirDrop is on; cycling airdrop_live"
     set_state 0; sleep 0.3
     for _ in 1 2 3 4; do set_state 1 && return 0; sleep 1; done
-    log "ERROR oshare_state would not go back to 1; AirDrop stays off until it is turned on again"
+    log "ERROR airdrop_live would not go back to 1; AirDrop stays off until it is turned on again"
     return 1
 }
 
@@ -328,9 +328,9 @@ while true; do
     check_channel
     if [ $((t - trim_at)) -ge 600 ]; then trim_at=$t; trim_logs; fi
 
-    if [ "$(settings get system oshare_state 2>/dev/null)" != 1 ]; then
+    if [ "$(settings get system airdrop_live 2>/dev/null)" != 1 ]; then
         if [ "$was_wanted" != no ]; then
-            log "receiving off (oshare_state != 1)"
+            log "receiving off (airdrop_live != 1)"
             was_wanted=no
             restore_tcp
         fi
