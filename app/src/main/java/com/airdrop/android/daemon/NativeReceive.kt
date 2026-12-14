@@ -15,6 +15,9 @@ internal class NativeReceive {
         else if (at < until) until = at + 2_000L // allow native card and state cleanup
     }
 
+    fun shouldPauseRadio(now: Long, independent: Boolean, enabled: Boolean, busy: Boolean) =
+        active(now) && independent && enabled && !busy
+
     fun remaining(now: Long) = (until - now).coerceAtLeast(0L)
     fun active(now: Long) = now < until
 }

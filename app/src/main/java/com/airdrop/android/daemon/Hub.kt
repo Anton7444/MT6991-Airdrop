@@ -557,6 +557,38 @@ object Hub {
     @Volatile private var lastSupervised = android.os.SystemClock.elapsedRealtime()
 
     private val nativeReceive = NativeReceive()
+    private val yieldingRadio = java.util.concurrent.atomic.AtomicBoolean()
+
+    // Pause only our independent session. Keep the user's receive mode and
+    // foreground service intact, and never interrupt an active AirDrop transfer.
+    private fun yieldToNativeShare() {
+        if (!nativeReceiving() || !yieldingRadio.compareAndSet(false, true)) return
+        policyScope.launch {
+            var paused = false
+            try {
+                if (!nativeReceiving()) return@launch
+                AppleIdentity.stopSearch()
+                sleepReceiver(WAKE_DISCOVER)
+                val busy = sendWatches.isNotEmpty() || _outgoing.value.values.any { it.active } ||
+                    _incoming.value.any { it.state == ReceiveState.Asking || it.state == ReceiveState.Receiving }
+                if (nativeReceive.shouldPauseRadio(android.os.SystemClock.elapsedRealtime(), liveKey, _airdrop.value, busy)) {
+                    paused = RadioInstaller.pauseIndependentSession()
+                    DiagLog.i(TAG, "OnePlus Share transfer, paused AirDrop session=$paused")
+                }
+                while (nativeReceiving()) delay(500)
+            } finally {
+                yieldingRadio.set(false)
+                if (nativeReceiving()) yieldToNativeShare()
+                else {
+                    if (paused && _airdrop.value && liveKey) RadioInstaller.setAirDropMode(true)
+                    if (_discovering.value) refreshDiscovery()
+                    if (panelSearching) AppleIdentity.search()
+                    followShareSetting()
+                }
+            }
+        }
+    }
+
     private fun nativeReceiving() = nativeReceive.active(android.os.SystemClock.elapsedRealtime())
 
     private fun healthPass() {
@@ -1000,6 +1032,7 @@ object Hub {
     fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
         if (on && wake != WAKE_DISCOVER) useSendRadio() else if (on) markBusy()
         if (on) discoverHolds.hold(wake) else if (!discoverHolds.release(wake)) { sleepReceiver(wake); return }
+        if (on && nativeReceiving()) { _discovering.value = true; return }
         // The system share panel keeps its own Apple ID search while it is open.
         if (on) AppleIdentity.search() else if (!panelSearching) AppleIdentity.stopSearch()
         if (on) wakeReceiver(wake) else sleepReceiver(wake)
@@ -1573,6 +1606,7 @@ object Hub {
                 val at = o.optLong("at", -1)
                 if (at in 0L..android.os.SystemClock.elapsedRealtime()) {
                     nativeReceive.signal(at, o.optBoolean("finished"))
+                    if (!o.optBoolean("finished")) yieldToNativeShare()
                 }
                 return
             }
@@ -1583,12 +1617,12 @@ object Hub {
             if (o.optString("ev") == "pong") return
             if (o.optString("ev") == "search") {
                 panelSearching = o.optBoolean("on")
-                if (panelSearching) useSendRadio()
+                if (panelSearching && !nativeReceiving()) useSendRadio()
                 lastPeersAt = android.os.SystemClock.elapsedRealtime()
                 DiagLog.i(TAG, "the share panel ${if (panelSearching) "opened" else "closed"}")
                 // The panel shows Contacts Only devices too: search for them with the identity while it is open,
                 // and hand the module the hashes its own BLE wake needs.
-                if (panelSearching) AppleIdentity.search() else if (!_discovering.value) AppleIdentity.stopSearch()
+                if (panelSearching && !nativeReceiving()) AppleIdentity.search() else if (!_discovering.value) AppleIdentity.stopSearch()
                 publishPeers()
                 pushModuleState(force = true)
                 return
@@ -1643,6 +1677,7 @@ object Hub {
     /** Asks again for nearby devices while a screen is showing them; a single request can go stale. */
     /** Back in the foreground: discovery restarts, or starts if [wanted] and something else stopped it meanwhile. */
     fun refreshDiscovery(wanted: Boolean = false) {
+        if (nativeReceiving()) return
         if (_discovering.value) {
             AppleIdentity.search()
             wakeReceiver(WAKE_DISCOVER)

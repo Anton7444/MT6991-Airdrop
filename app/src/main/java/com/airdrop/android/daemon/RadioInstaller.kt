@@ -183,6 +183,10 @@ object RadioInstaller {
         suDetached("[ -d /data/adb/owly ] && touch /data/adb/owly/restart-request")
     }
 
+    fun pauseIndependentSession(): Boolean = su(
+        "settings put system airdrop_live 0 && settings get system airdrop_live", 5,
+    ).trim() == "0"
+
     fun setAirDropMode(on: Boolean) {
         suDetached(LIVE_KEY_SH + "settings put system \$K ${if (on) 1 else 0}")
     }

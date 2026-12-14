@@ -6,6 +6,18 @@ import org.junit.Test
 class NativeReceiveTest {
     private val receive = NativeReceive()
 
+    @Test fun onlyIdleIndependentRadioYieldsWhileNativeTransferIsActive() {
+        receive.signal(100, false)
+        assertTrue(receive.shouldPauseRadio(101, true, true, false))
+        assertFalse(receive.shouldPauseRadio(101, false, true, false))
+        assertFalse(receive.shouldPauseRadio(101, true, false, false))
+        assertFalse(receive.shouldPauseRadio(101, true, true, true))
+        receive.signal(50000, false)
+        assertTrue(receive.shouldPauseRadio(70000, true, true, false))
+        receive.signal(75000, true)
+        assertFalse(receive.shouldPauseRadio(77000, true, true, false))
+    }
+
     @Test fun coversPhoneToTabletRetriesAndCardCleanup() {
         assertFalse(receive.active(0))
         receive.signal(0, false) // NFC

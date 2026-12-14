@@ -253,6 +253,43 @@ object Island {
         }
     }
 
+    internal fun nativeSendStarted() {
+        nativeSignal(false)
+        nativeHandler.post {
+            nativeHandler.removeCallbacks(checkNativeLink)
+            sawGroup = false
+            watchUntil = SystemClock.elapsedRealtime() + 2 * 60 * 60_000L
+            nativeHandler.postDelayed(checkNativeLink, 3000)
+        }
+    }
+
+    // Group interfaces are created for Wi-Fi Direct transfers. Do not count the
+    // permanent p2p0 control interface. Unobservable links use the ordinary timeout.
+    private var watchUntil = 0L
+    private var sawGroup = false
+    private val checkNativeLink = object : Runnable {
+        override fun run() {
+            if (SystemClock.elapsedRealtime() >= watchUntil || native.remaining(SystemClock.elapsedRealtime()) <= 2000L) {
+                sawGroup = false
+                return
+            }
+            val up = runCatching {
+                java.net.NetworkInterface.getNetworkInterfaces().toList().any {
+                    it.name.startsWith("p2p-") && it.isUp && it.inetAddresses.hasMoreElements()
+                }
+            }.getOrNull()
+            if (up == true) {
+                sawGroup = true
+                if (native.remaining(SystemClock.elapsedRealtime()) < 30000L) nativeSignal(false)
+            } else if (up == false && sawGroup) {
+                sawGroup = false
+                nativeSignal(true)
+                return
+            }
+            nativeHandler.postDelayed(this, 3000)
+        }
+    }
+
     private fun nativeSignal(finished: Boolean) {
         val at = SystemClock.elapsedRealtime()
         val wasActive = native.active(at)
@@ -262,7 +299,7 @@ object Island {
             if (!wasActive && !finished) {
                 if (appWantsDiscovery) client.send(Cmd.discover(false))
                 SharePanel.pauseForReceive()
-                module.log(android.util.Log.INFO, Module.TAG, "Yielding to native OnePlus receive", null)
+                module.log(android.util.Log.INFO, Module.TAG, "Yielding to native OnePlus transfer", null)
             }
             relay(org.json.JSONObject().put("ev", "native_receive").put("at", at).put("finished", finished).toString())
             nativeHandler.removeCallbacks(resumeDiscovery)

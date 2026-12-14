@@ -183,7 +183,15 @@ object SharePanel {
         })
         m.hook(sendMethod).intercept(XposedInterface.Hooker { chain ->
             val key = key(chain.getArg(1))
-            if (!key.startsWith(PREFIX)) chain.proceed() else { val intent = Intent(chain.getArg(0) as Intent); main.post { SharePanel.send(key, intent) }; null }
+            if (!key.startsWith(PREFIX)) {
+                // Yield before OShare starts Wi-Fi Direct negotiation, not after P2P connects.
+                runCatching { Island.nativeSendStarted() }
+                chain.proceed()
+            } else {
+                val intent = Intent(chain.getArg(0) as Intent)
+                main.post { SharePanel.send(key, intent) }
+                null
+            }
         })
         m.hook(cancel).intercept(XposedInterface.Hooker { chain ->
             val key = key(chain.getArg(0))
@@ -220,7 +228,7 @@ object SharePanel {
                 main.removeCallbacks(renewScan)
                 client.send(Cmd.discover(false))
                 if (outgoing.isEmpty()) BleWakeAdvertiser.stop("panel")
-                refresh()
+                Island.relaySearch(false)
             }
         }
     }
@@ -279,6 +287,7 @@ object SharePanel {
 
     private fun refreshAdapters() {
         refreshPending = false
+        if (Island.nativeReceiving()) return
         runCatching {
             val instance = call(manager, "h")!!; call(instance, "r")
             synchronized(adapters) { adapters.toList() }.forEach { call(it, "notifyDataSetChanged") }
