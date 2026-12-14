@@ -157,6 +157,25 @@ def single_links(daemon: bytes) -> bytes:
     original[LINK_SITE : LINK_SITE + 4] = bytes.fromhex(LINK_OLD)
     return bytes(original)
 
+# The daemon runs a session while the system setting "oshare_state" is 1. That
+# setting is also OnePlus Share's own receive choice (0 off, 1 everyone for ten
+# minutes, 2 contacts only), so the two could not agree: Contacts Only needs the
+# radio on, which made OnePlus Share show "everyone". The daemon reads its own
+# key instead (same length, three copies of one string blob); the app and the
+# watchdog own it, and oshare_state is left to mean what OnePlus Share means.
+SHARE_KEY, LIVE_KEY = b"systemoshare_state/system/bin/cmd", b"systemairdrop_live/system/bin/cmd"
+
+def own_live_key(daemon: bytes) -> bytes:
+    if daemon.count(LIVE_KEY) == 3 and SHARE_KEY not in daemon:
+        return daemon
+    if daemon.count(SHARE_KEY) != 3:
+        raise ValueError("Unexpected share-setting strings in the daemon")
+    return daemon.replace(SHARE_KEY, LIVE_KEY)
+
+def shared_live_key(daemon: bytes) -> bytes:
+    """The daemon as built, before own_live_key."""
+    return daemon.replace(LIVE_KEY, SHARE_KEY)
+
 def hasty_ask(daemon: bytes) -> bytes:
     """The daemon as built, before patient_ask."""
     if unpack_from("<Q", daemon, ASK_TIMEOUT)[0] != 120:
@@ -187,8 +206,8 @@ MODULE_PROP = "\n".join(
     [
         "id=owly",
         "name=AirDrop (MT6991)",
-        "version=1.0.36-mt6991",
-        "versionCode=136",
+        "version=1.0.37-mt6991",
+        "versionCode=137",
         "author=happybear; kernel stack ported from OPAirDrop (TimelessU/Weverses)",
         "description=AirDrop for MediaTek MT6991 devices: OnePlus Pad 2, OPPO Find X8s and X8s+.",
         "",
@@ -244,7 +263,7 @@ def main() -> None:
     staged = asset.with_suffix(".zip.new")
     try:
         with ZipFile(asset) as old, ZipFile(staged, "w") as new:
-            daemon = linked_entries(patient_ask(shared_storage_outbox(own_name_key(stored_archives(restore_wifi_policy(unstored(private_outbox(system_name_key(hasty_ask(single_links(old.read("owly"))))))))))))
+            daemon = own_live_key(linked_entries(patient_ask(shared_storage_outbox(own_name_key(stored_archives(restore_wifi_policy(unstored(private_outbox(system_name_key(hasty_ask(single_links(shared_live_key(old.read("owly"))))))))))))))
             for entry in old.infolist():
                 if entry.filename.startswith("profiles/"):
                     continue

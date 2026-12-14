@@ -31,4 +31,10 @@ class ReceiveModeTest {
         assertEquals(null, ReceivePolicy.parse("bogus"))
         assertEquals(null, ReceivePolicy.parse(null))
     }
+
+    @Test fun oneplusShareChoiceMapsBothWays() {
+        for (m in ReceiveMode.entries) assertEquals(m, ReceivePolicy.fromShareValue(ReceivePolicy.shareValue(m)))
+        assertEquals(ReceiveMode.ContactsOnly, ReceivePolicy.fromShareValue(2))
+        assertEquals(null, ReceivePolicy.fromShareValue(-1))
+    }
 }

@@ -34,6 +34,21 @@ internal object ReceivePolicy {
     /** The radio runs while receiving, or while a send needs it. */
     fun radioOn(mode: ReceiveMode, identity: Boolean, sending: Boolean): Boolean = sending || receiving(mode, identity)
 
+    /** OnePlus Share's own receive choice (system oshare_state) for a mode: 0 off, 1 everyone, 2 contacts only. */
+    fun shareValue(mode: ReceiveMode): Int = when (mode) {
+        ReceiveMode.Off -> 0
+        ReceiveMode.Everyone -> 1
+        ReceiveMode.ContactsOnly -> 2
+    }
+
+    /** The mode OnePlus Share's choice stands for; null for a value it does not use. */
+    fun fromShareValue(v: Int): ReceiveMode? = when (v) {
+        0 -> ReceiveMode.Off
+        1 -> ReceiveMode.Everyone
+        2 -> ReceiveMode.ContactsOnly
+        else -> null
+    }
+
     /** The stored name of a mode, tolerant of unknown values. */
     fun parse(name: String?): ReceiveMode? = ReceiveMode.entries.firstOrNull { it.name == name }
 }

@@ -86,12 +86,15 @@ restore_tcp() {
     rm -f "$TCP_SAVED"
 }
 
+# The daemon runs a session while system airdrop_live is 1 (package-mt6991.py
+# moves it off oshare_state, which is OnePlus Share's own receive choice).
+LIVE_KEY=airdrop_live
 set_state() {
-    settings put system oshare_state "$1" 2>/dev/null
-    [ "$(settings get system oshare_state 2>/dev/null)" = "$1" ] && return 0
-    /system/bin/su -c "settings put system oshare_state $1" >/dev/null 2>&1
-    [ "$(settings get system oshare_state 2>/dev/null)" = "$1" ] && return 0
-    log "ERROR could not write oshare_state=$1"
+    settings put system "$LIVE_KEY" "$1" 2>/dev/null
+    [ "$(settings get system "$LIVE_KEY" 2>/dev/null)" = "$1" ] && return 0
+    /system/bin/su -c "settings put system $LIVE_KEY $1" >/dev/null 2>&1
+    [ "$(settings get system "$LIVE_KEY" 2>/dev/null)" = "$1" ] && return 0
+    log "ERROR could not write $LIVE_KEY=$1"
     return 1
 }
 
@@ -118,6 +121,8 @@ trim_logs() {
 # overlap, so a line half written last time is read whole).
 LOG_SEEN=0
 LAST_SESSION=""
+SEEN_AT=0
+SEEN_FRESH=20       # seconds an iPhone looking at us counts as busy
 scan_log() {
     size=$(stat -c %s "$DAEMON_LOG" 2>/dev/null)
     case "$size" in ''|*[!0-9]*) size=0 ;; esac
@@ -125,6 +130,11 @@ scan_log() {
     [ "$size" -gt "$LOG_SEEN" ] || return 0
     from=$((LOG_SEEN - 4096)); [ "$from" -lt 0 ] && from=0
     line=$(tail -c +$((from + 1)) "$DAEMON_LOG" 2>/dev/null | grep -a -e 'session up as' -e 'session down' | tail -n 1)
+    # An iPhone's share sheet asked who we are: it may send next. Only the new
+    # bytes count, so an old line in the overlap does not keep this alive.
+    if [ "$LOG_SEEN" -gt 0 ] && tail -c +$((LOG_SEEN + 1)) "$DAEMON_LOG" 2>/dev/null | grep -aq 'seen by'; then
+        SEEN_AT=$(now)
+    fi
     LOG_SEEN=$size
     [ -n "$line" ] && LAST_SESSION=$line
     return 0
@@ -142,10 +152,10 @@ wait_session() {
 }
 
 nudge_session() {
-    log "no session while AirDrop is on; cycling oshare_state"
+    log "no session while AirDrop is on; cycling $LIVE_KEY"
     set_state 0; sleep 0.3
     for _ in 1 2 3 4; do set_state 1 && return 0; sleep 1; done
-    log "ERROR oshare_state would not go back to 1; AirDrop stays off until it is turned on again"
+    log "ERROR $LIVE_KEY would not go back to 1; AirDrop stays off until it is turned on again"
     return 1
 }
 
@@ -262,8 +272,10 @@ check_app() {
 # is the exception: that happens at the next poll.
 channel_checked_at=0; channel_candidate=""; channel_since=0
 check_channel() {
+    AIRDROP_SEEN=""
+    [ $(($(now) - SEEN_AT)) -lt "$SEEN_FRESH" ] && AIRDROP_SEEN=1
     busy=""
-    [ "$CH" = 6 ] && airdrop_busy && busy=1
+    [ "$CH" = 6 ] && { [ -n "$AIRDROP_SEEN" ] || airdrop_busy; } && busy=1
     [ -n "$busy" ] || [ $((t - channel_checked_at)) -ge "$CHANNEL_EVERY" ] || return 0
     channel_checked_at=$t
     want=$(wanted_channel)
@@ -284,6 +296,48 @@ check_channel() {
     else
         log "ERROR could not stop the daemon for a channel change"
     fi
+}
+
+# --- Wi-Fi back to 5 GHz ----------------------------------------------------
+# Android keeps a 2.4 GHz link once it has one (after a reboot, a module
+# reload or a walk out of 5 GHz range) even when the same network is strong on
+# 5 GHz again. Nothing here picks a band: when the same SSID is heard well on
+# 5 GHz and AirDrop is idle, the link is dropped once and Android reconnects,
+# scoring 5 GHz higher. If it picks 2.4 GHz again, the next try waits longer.
+WIFI5_GAP=1800; WIFI5_GAP_MAX=14400; WIFI5_SIGNAL=-67
+wifi5_checked_at=0; wifi5_tried_at=0; wifi5_gap=$WIFI5_GAP; wifi5_pending=""
+return_to_5ghz() {
+    [ $((t - wifi5_checked_at)) -ge 60 ] || return 0
+    wifi5_checked_at=$t
+    case "$(wifi_freq wlan0)" in
+        24[0-9][0-9]) ;;
+        5[0-8][0-9][0-9]) wifi5_pending=""; wifi5_gap=$WIFI5_GAP; return 0 ;;
+        *) return 0 ;;
+    esac
+    # Still 2.4 GHz after the last try: Android prefers it here, back off.
+    if [ -n "$wifi5_pending" ]; then
+        wifi5_pending=""
+        wifi5_gap=$((wifi5_gap * 2)); [ "$wifi5_gap" -gt "$WIFI5_GAP_MAX" ] && wifi5_gap=$WIFI5_GAP_MAX
+    fi
+    [ $((t - wifi5_tried_at)) -ge "$wifi5_gap" ] || return 0
+    [ -n "${AIRDROP_SEEN:-}" ] && return 0
+    airdrop_busy && return 0
+    airdrop_connection_open && return 0
+    ssid=$(iw dev wlan0 link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | head -n 1)
+    [ -n "$ssid" ] || return 0
+    heard=$(iw dev wlan0 scan dump 2>/dev/null | awk -v want="$ssid" -v floor="$WIFI5_SIGNAL" '
+        /^BSS / { f = 0; s = -999 }
+        /^[[:space:]]*freq:/ { f = int($2) }
+        /^[[:space:]]*signal:/ { s = $2 + 0 }
+        /^[[:space:]]*SSID: / {
+            n = $0; sub(/^[[:space:]]*SSID: /, "", n)
+            if (n == want && f >= 5150 && f <= 5895 && s >= floor) { print f, int(s); exit }
+        }')
+    [ -n "$heard" ] || return 0
+    wifi5_tried_at=$t; wifi5_pending=1
+    set -- $heard
+    iw dev wlan0 disconnect 2>/dev/null &&
+        log "Wi-Fi on 2.4 GHz while the same network is heard at $2 dBm on $1 MHz; reconnecting so Android can take 5 GHz"
 }
 
 # --- Start ------------------------------------------------------------------
@@ -309,11 +363,12 @@ while true; do
     t=$(now)
     check_app
     check_channel
+    return_to_5ghz
     if [ $((t - trim_at)) -ge 600 ]; then trim_at=$t; trim_logs; fi
 
-    if [ "$(settings get system oshare_state 2>/dev/null)" != 1 ]; then
+    if [ "$(settings get system "$LIVE_KEY" 2>/dev/null)" != 1 ]; then
         if [ "$was_wanted" != no ]; then
-            log "receiving off (oshare_state != 1)"
+            log "receiving off ($LIVE_KEY != 1)"
             was_wanted=no
             restore_tcp
         fi

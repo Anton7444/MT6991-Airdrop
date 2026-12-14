@@ -228,4 +228,8 @@
     <string name="wifi_idle_fast_off">閒置時 AirDrop 在 2.4 GHz 等待，Wi-Fi 保持全速；一開始搜尋或傳送就會切到 5 GHz。別人傳給你的檔案約 4 MB/s。</string>
     <string name="log_clear">清除記錄</string>
     <string name="log_cleared">已清除記錄</string>
+    <string name="id_pick_folder">選擇放檔案的資料夾</string>
+    <string name="id_pick_folder_short">資料夾…</string>
+    <string name="id_folder_empty">那個資料夾裡沒有身份檔案或 vCard。</string>
+    <string name="id_folder_no_vcard">那個資料夾裡沒有 vCard（.vcf）。</string>
 </resources>

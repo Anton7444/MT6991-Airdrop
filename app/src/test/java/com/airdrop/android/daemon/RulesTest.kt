@@ -32,6 +32,13 @@ class RulesTest {
         assertEquals(ShareMode.Action.FollowOn, ShareMode.decide(false, 1, long, long, 0))
     }
 
+    @Test fun theServicesOwnKeyIsPutBackNeverFollowed() {
+        // airdrop_live: the daemon raising it for a send is fine; the radio dropping while on is restored.
+        assertEquals(ShareMode.Action.Agree, ShareMode.decide(false, 1, long, long, 0, legacy = false))
+        assertEquals(ShareMode.Action.Restore, ShareMode.decide(true, 0, long, long, 0, legacy = false))
+        assertEquals(ShareMode.Action.GiveUp, ShareMode.decide(true, 0, long, long, ShareMode.FIX_MAX, legacy = false))
+    }
+
     @Test fun speedIsSmoothedAndSurvivesACounterRestart() {
         val m = SpeedMeter()
         assertEquals(0L, m.update(1_000, 0))

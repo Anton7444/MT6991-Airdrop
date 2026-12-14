@@ -113,8 +113,9 @@ wifi_on_5ghz() {
 # user keeps it), 2.4 GHz while idle next to 5 GHz Wi-Fi.
 wanted_channel() {
     wc=$(preferred_channel)
+    # AIRDROP_SEEN: set by the watchdog while an iPhone is looking at us.
     if [ "$wc" != 6 ] && [ -x "$PROFILE_DIR/6/owly" ] && [ ! -f "$KEEP5_MARKER" ] &&
-        ! airdrop_busy && wifi_on_5ghz; then
+        [ -z "${AIRDROP_SEEN:-}" ] && ! airdrop_busy && wifi_on_5ghz; then
         wc=6
     fi
     echo "$wc"

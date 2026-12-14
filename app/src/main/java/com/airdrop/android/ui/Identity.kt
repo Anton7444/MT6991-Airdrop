@@ -66,6 +66,33 @@ fun IdentityCard() {
     val pickContacts = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) work { AppleIdentity.importContacts(uri) }
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // One folder holds what the extractor wrote: find each file by name and fill it in. With all three
+    // there, importing starts at once; a vCard beside them is imported too.
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val found = withContext(Dispatchers.IO) { runCatching { IdentityFiles.find(context, tree) }.getOrNull() }
+            busy = false
+            if (found == null || found.isEmpty) {
+                error = context.getString(R.string.id_folder_empty)
+                return@launch
+            }
+            error = null
+            if (!state.imported) {
+                found.cert?.let { cert = it }; found.key?.let { key = it }; found.record?.let { record = it }
+                val (c, k, r) = Triple(cert, key, record)
+                if (c != null && k != null && r != null) {
+                    val p = password
+                    work {
+                        AppleIdentity.import(c, k, r, p) ?: found.contacts?.let { AppleIdentity.importContacts(it) }
+                    }
+                }
+            } else found.contacts?.let { v -> work { AppleIdentity.importContacts(v) } }
+                ?: run { error = context.getString(R.string.id_folder_no_vcard) }
+        }
+    }
     LaunchedEffect(state.imported) {
         while (state.imported) {
             withContext(Dispatchers.IO) { AppleIdentity.refreshProxyState() }
@@ -78,6 +105,9 @@ fun IdentityCard() {
             Text(stringResource(R.string.id_title), style = MaterialTheme.typography.titleMedium)
             if (!state.imported) {
                 Text(stringResource(R.string.id_intro), style = MaterialTheme.typography.bodyMedium)
+                Button(enabled = !busy, onClick = { pickFolder.launch(null) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.id_pick_folder))
+                }
                 PickButton("certificate.pem", cert) { pickCert.launch(arrayOf("*/*")) }
                 PickButton("key.pem", key) { pickKey.launch(arrayOf("*/*")) }
                 PickButton("validation_record.cms", record) { pickRecord.launch(arrayOf("*/*")) }
@@ -105,8 +135,13 @@ fun IdentityCard() {
                 )
                 Text(stringResource(R.string.id_contacts_only), style = MaterialTheme.typography.bodyLarge)
                 Text(stringResource(R.string.id_contacts_hint), style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(enabled = !busy, onClick = { pickContacts.launch(arrayOf("text/*", "*/*")) }) {
-                    Text(stringResource(R.string.id_import_contacts, state.contacts))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = !busy, onClick = { pickContacts.launch(arrayOf("text/*", "*/*")) }) {
+                        Text(stringResource(R.string.id_import_contacts, state.contacts))
+                    }
+                    OutlinedButton(enabled = !busy, onClick = { pickFolder.launch(null) }) {
+                        Text(stringResource(R.string.id_pick_folder_short))
+                    }
                 }
                 Text(
                     stringResource(
@@ -130,6 +165,44 @@ fun IdentityCard() {
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         }
+    }
+}
+
+/** The identity files in a folder the user picked, found by name. */
+internal object IdentityFiles {
+    class Found(val cert: Uri?, val key: Uri?, val record: Uri?, val contacts: Uri?) {
+        val isEmpty get() = cert == null && key == null && record == null && contacts == null
+    }
+
+    /** Looks in the folder and the folders right inside it; the first match of each kind wins. */
+    fun find(ctx: android.content.Context, tree: Uri): Found {
+        val files = ArrayList<Pair<String, Uri>>()
+        fun list(docId: String, depth: Int) {
+            val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            val cols = arrayOf(
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+            )
+            ctx.contentResolver.query(children, cols, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0) ?: continue
+                    val name = c.getString(1).orEmpty()
+                    if (c.getString(2) == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (depth < 1) list(id, depth + 1)
+                    } else files += name to android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                }
+            }
+        }
+        list(android.provider.DocumentsContract.getTreeDocumentId(tree), 0)
+        fun pick(vararg tests: (String) -> Boolean): Uri? =
+            tests.firstNotNullOfOrNull { test -> files.firstOrNull { test(it.first.lowercase()) }?.second }
+        return Found(
+            cert = pick({ it == "certificate.pem" }, { it.endsWith(".pem") && "cert" in it }),
+            key = pick({ it == "key.pem" }, { it.endsWith(".pem") && "key" in it }),
+            record = pick({ it == "validation_record.cms" }, { it.endsWith(".cms") }),
+            contacts = pick({ it.endsWith(".vcf") }),
+        )
     }
 }
 

@@ -130,6 +130,7 @@ object Hub {
         val ok = RadioInstaller.hasRoot()
         setRoot(ok)
         _moduleVersion.value = if (ok) RadioInstaller.installedVersion() else null
+        if (ok) refreshLiveKey()
     }
 
     /**
@@ -247,6 +248,10 @@ object Hub {
 
     /** The radio is up only for a send (receiving off), see [ReceivePolicy.SEND_RADIO_LINGER_MS]. */
     @Volatile private var sendRadio = false
+    /** The installed service reads airdrop_live, so oshare_state is OnePlus Share's choice and is followed. */
+    @Volatile private var liveKey = false
+    @Volatile private var mirroredShare = -1
+    @Volatile private var mirroredAt = 0L
     @Volatile private var busyMarkedAt = 0L
     private val _idleFast = MutableStateFlow(false)
     /** Keep AirDrop on the shared 5 GHz channel while idle: faster receiving, slower Wi-Fi. */
@@ -268,11 +273,59 @@ object Hub {
         checkHealthNow() // restarts the receive filter in the new mode
     }
 
-    private fun storeReceiveMode(mode: ReceiveMode, until: Long) {
+    private fun storeReceiveMode(mode: ReceiveMode, until: Long, mirror: Boolean = true) {
         _receiveMode.value = mode
         _everyoneUntil.value = until
         prefs.edit().putString(MODE_KEY, mode.name).putLong(EVERYONE_UNTIL_KEY, until).apply()
         AppleIdentity.setContactsOnly(mode != ReceiveMode.Everyone)
+        if (mirror) mirrorShareSetting(mode)
+    }
+
+    // ---- OnePlus Share's own receive choice (system oshare_state)
+
+    private fun shareSetting(): Int =
+        runCatching { Settings.System.getInt(ctx.contentResolver, SHARE_STATE_KEY, -1) }.getOrDefault(-1)
+
+    /** Shows this app's mode in OnePlus Share's setting, so both say the same. */
+    private fun mirrorShareSetting(mode: ReceiveMode) {
+        if (!liveKey) return
+        val v = ReceivePolicy.shareValue(mode)
+        if (shareSetting() == v) return
+        mirroredShare = v
+        mirroredAt = android.os.SystemClock.elapsedRealtime()
+        Thread({ RadioInstaller.setShareSetting(v) }, "airdrop-share-setting").start()
+    }
+
+    /** OnePlus Share's setting changed (its settings page, its tile, or its own ten minutes running out). */
+    private fun followShareSetting() {
+        if (!liveKey || nativeReceiving()) return
+        val v = shareSetting()
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (v == mirroredShare && now - mirroredAt < 15_000L) return // our own write coming back
+        val mode = ReceivePolicy.fromShareValue(v) ?: return
+        if (mode == _receiveMode.value) return
+        DiagLog.i(TAG, "OnePlus Share's receive setting is now $mode; following it")
+        val until = if (mode == ReceiveMode.Everyone) System.currentTimeMillis() + ReceivePolicy.EVERYONE_MS else 0L
+        storeReceiveMode(mode, until, mirror = false)
+        syncRadio()
+        checkHealthNow()
+    }
+
+    /** Learns which setting the installed service reads; the first time it is airdrop_live, the two are joined. */
+    private fun refreshLiveKey() {
+        val now = runCatching { RadioInstaller.usesLiveKey() }.getOrDefault(false)
+        if (now == liveKey) return
+        liveKey = now
+        if (!now) return
+        if (prefs.getBoolean(SHARE_FOLLOW_KEY, false)) {
+            // Set in OnePlus Share while this app was not running.
+            followShareSetting()
+        } else {
+            // First run with the new service: oshare_state still holds the 1 written for the radio.
+            prefs.edit().putBoolean(SHARE_FOLLOW_KEY, true).apply()
+            mirrorShareSetting(_receiveMode.value)
+        }
+        DiagLog.i(TAG, "OnePlus Share's receive setting and this app's mode now follow each other")
     }
 
     /** Turns the radio on or off to match the receive mode and any send in progress. */
@@ -435,6 +488,13 @@ object Hub {
         busyMarker().delete()
         AppleIdentity.init(ctx)
         restoreReceiveMode()
+        // OnePlus Share's settings page and tile write oshare_state; with the new service this app follows it.
+        ctx.contentResolver.registerContentObserver(
+            Settings.System.getUriFor(SHARE_STATE_KEY), false,
+            object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) { runCatching { followShareSetting() } }
+            },
+        )
         BleWakeAdvertiser.attach(ctx)
         Notifier.init(ctx)
         // Everything that needs root runs from setRoot, once root is first seen to work.
@@ -618,6 +678,7 @@ object Hub {
         // different number (its binary's), which never equals the package version.
         val running = RadioInstaller.installedVersion() ?: _status.value.version
         _moduleVersion.value = running
+        refreshLiveKey()
         return running.isNotBlank() && running != bundled
     }
 
@@ -662,6 +723,7 @@ object Hub {
 
     private const val WATCH_POLL_MS = 2_000L
     private const val IDLE_FAST_KEY = "idle_5ghz"
+    private const val SHARE_FOLLOW_KEY = "share_follow"
     private const val LATE_EVENT_MS = 3_000L
     private const val INCOMING_ASK_MS = 5 * 60_000L
 
@@ -1579,7 +1641,7 @@ object Hub {
         val now = android.os.SystemClock.elapsedRealtime()
         while (modeFixes.isNotEmpty() && now - modeFixes.first() > ShareMode.FIX_WINDOW_MS) modeFixes.removeFirst()
         val odd = if (modeOddSince == 0L) null else now - modeOddSince
-        when (ShareMode.decide(_airdrop.value, st.share, odd, now - lastToggleAt, modeFixes.size)) {
+        when (ShareMode.decide(_airdrop.value, st.share, odd, now - lastToggleAt, modeFixes.size, legacy = !liveKey)) {
             ShareMode.Action.Agree -> modeOddSince = 0L
             ShareMode.Action.Wait -> if (modeOddSince == 0L) modeOddSince = now
             ShareMode.Action.FollowOn -> {
@@ -1698,6 +1760,13 @@ object Hub {
                 if (!relayed && askedAt[e.incoming.id] == null) pingModule()
                 askedAt.putIfAbsent(e.incoming.id, android.os.SystemClock.elapsedRealtime())
                 _incoming.update { listOf(e.incoming) + it.filterNot { i -> i.id == e.incoming.id } }
+                if (_receiveMode.value == ReceiveMode.ContactsOnly) {
+                    // Contacts Only: the receive filter lets an /Ask through only from a contact or from our own
+                    // Apple ID, so there is nobody left to ask about.
+                    DiagLog.i(TAG, "accepted a request from a contact without asking")
+                    answer(e.incoming.id, true)
+                    return
+                }
                 Notifier.ask(e.incoming)
             }
             is Event.Receiving -> synchronized(this) {

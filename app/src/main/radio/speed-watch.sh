@@ -495,7 +495,7 @@ while :; do
         session=""; session_ok=""; chan=""
     elif [ "${session%%:*}" != "$index" ] || [ -z "$session_ok" ] || [ $((t - session_checked_at)) -ge 5 ]; then
         session_checked_at=$t
-        wanted=$(settings get system oshare_state 2>/dev/null)
+        wanted=$(settings get system airdrop_live 2>/dev/null)
         scan_log
         event=$LAST_SESSION
         previous_chan=$chan

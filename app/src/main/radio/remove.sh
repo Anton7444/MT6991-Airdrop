@@ -54,6 +54,7 @@ if [ -f "$S/stack/tcp-saved" ]; then
 fi
 [ -f "$S/wifi-was-on" ] && [ "$(settings get global wifi_on)" != 1 ] && svc wifi enable
 settings put system oshare_state "$orig"
+settings delete system airdrop_live
 settings delete global airdrop_awdl_tx
 settings delete global airdrop_island_stamp
 # Shared /data/adb/owly, /data/etc and logs are retained; leftover copies of earlier installs are not.

@@ -47,6 +47,7 @@ jobs:
               assert site == "14008052", f"{name}: stored-archive patch missing ({site})"
               link = z.read(name)[0x49968C:0x499690].hex()
               assert link == "3ffd3f71", f"{name}: linked-entry patch missing ({link})"
+              assert z.read(name).count(b"systemairdrop_live") == 3, f"{name}: airdrop_live key patch missing"
           for name in ("bin/owly-watch.sh", "bin/speed-watch.sh", "bin/stack.sh", "bin/remove.sh", "bin/channel.sh", "service.sh"):
               src = name.split("/")[-1]
               assert z.read(name) == open(f"app/src/main/radio/{src}", "rb").read(), f"{name} is stale; rerun package-mt6991.py"

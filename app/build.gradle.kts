@@ -14,8 +14,8 @@ android {
         applicationId = "com.owly.android"
         minSdk = 31
         targetSdk = 35
-        versionCode = 150
-        versionName = "1.0.50-mt6991-test"
+        versionCode = 151
+        versionName = "1.0.51-mt6991-test"
         ndk { abiFilters += "arm64-v8a" }
     }
 

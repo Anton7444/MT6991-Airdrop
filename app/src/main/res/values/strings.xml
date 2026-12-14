@@ -228,4 +228,8 @@
     <string name="wifi_idle_fast_off">While idle AirDrop waits on 2.4 GHz so Wi-Fi keeps its full speed; it moves to 5 GHz as soon as you search or send. Files sent to you arrive at about 4 MB/s.</string>
     <string name="log_clear">Clear log</string>
     <string name="log_cleared">Log cleared</string>
+    <string name="id_pick_folder">Choose the folder with the files</string>
+    <string name="id_pick_folder_short">Folder…</string>
+    <string name="id_folder_empty">No identity files or vCard in that folder.</string>
+    <string name="id_folder_no_vcard">No vCard (.vcf) in that folder.</string>
 </resources>

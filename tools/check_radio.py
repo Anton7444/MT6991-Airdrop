@@ -122,8 +122,11 @@ print("Passed slow sends, ACK isolation, session reset and marker expiry")
 watch = (radio / "owly-watch.sh").read_text()
 policy = (radio / "channel.sh").read_text()
 import re
+# The one Wi-Fi action allowed: dropping a 2.4 GHz link once when the same network is strong on 5 GHz.
+back5 = watch[watch.index("return_to_5ghz() {"):watch.index("# --- Start")]
 for banned in ("svc wifi disable", "prefer_wifi_24", "wpa_cli", r"iw dev \S+ disconnect", "cmd wifi "):
-    assert not re.search(banned, watch + policy), banned
+    assert not re.search(banned, watch.replace(back5, "") + policy), banned
+assert len(re.findall(r"iw dev \S+ disconnect", back5)) == 1
 assert 'bin/channel.sh' in watch and 'bin/channel.sh' in (radio / "stack.sh").read_text()
 guard = watch[watch.index("airdrop_connection_open()"):watch.index("rx_param()")]
 guard = guard.replace("/proc/net/", "./")
@@ -171,6 +174,7 @@ test "$(channel_of_exe /data/adb/o13/owly)" = 149
 
 # Switching: the new channel must hold CHANNEL_STABLE seconds and no transfer may be open.
 CHANNEL_EVERY=10; CHANNEL_STABLE=20; MARK=mark
+now() { echo "$t"; }; SEEN_AT=0; SEEN_FRESH=20
 log() { :; }
 stop_owly() { echo stopped >>stops; }
 ss() { return 1; }
@@ -209,7 +213,34 @@ test "$(wc -l <stops)" = 3
 echo "1: ABC:2242 DEF:FFFF 01" >tcp6
 CH=6; t=234; check_channel; test "$CH" = 6    # but never under an open transfer
 echo "1: ABC:2242 DEF:FFFF 0A" >tcp6
-""", text=True)
+# An iPhone looking at us (daemon "seen by") moves AirDrop to 5 GHz before it sends.
+touch -d '@'$(( $(date +%s) - 60 )) airdrop-busy
+CH=6; t=300; check_channel; test "$CH" = 6
+SEEN_AT=301; t=302; check_channel; test "$CH" = 44
+t=315; check_channel; test "$CH" = 44         # still seen: stays
+t=330; check_channel; t=345; check_channel; test "$CH" = 44
+t=356; check_channel; test "$CH" = 6          # quiet for SEEN_FRESH + CHANNEL_STABLE
+""" + r"""
+# Back to 5 GHz: only on 2.4 GHz, only when the same SSID is strong on 5 GHz, with backoff.
+iw() {
+    case "$1 $2 $3" in
+        "dev wlan0 info") [ -n "$w0" ] && echo "	channel 0 ($w0), width: $wd0 MHz, center1: $c0 MHz" ;;
+        "dev wlan0 link") echo "	SSID: Home Net" ;;
+        "dev wlan0 scan") printf 'BSS aa\n\tfreq: 2417\n\tsignal: -40.00 dBm\n\tSSID: Home Net\nBSS bb\n\tfreq: 5240\n\tsignal: %s dBm\n\tSSID: Home Net\n' "$sig" ;;
+        "dev wlan0 disconnect") echo d >>drops ;;
+    esac
+    return 0
+}
+: >drops; sig=-55.00
+w0='5240 MHz'; t=3000; return_to_5ghz; test "$(wc -l <drops)" = 0          # already on 5 GHz
+w0='2417 MHz'; wd0=20; c0=2417
+t=3100; return_to_5ghz; test "$(wc -l <drops)" = 1
+t=3130; return_to_5ghz; test "$(wc -l <drops)" = 1                          # once a minute at most
+t=3200; return_to_5ghz; t=4950; return_to_5ghz; test "$(wc -l <drops)" = 1  # Android kept 2.4: gap doubled
+t=6700; return_to_5ghz; test "$(wc -l <drops)" = 2
+sig=-80.00; wifi5_tried_at=0; t=20000; return_to_5ghz; test "$(wc -l <drops)" = 2   # 5 GHz too weak
+sig=-55.00; touch airdrop-busy; t=20100; return_to_5ghz; test "$(wc -l <drops)" = 2 # AirDrop busy
+""" + """""", text=True)
 print("Passed channel policy (same block, DFS, 2.4/6 GHz, dual Wi-Fi), idle on 2.4 GHz and switching")
 
 receive = speed[speed.index("start_receive()"):speed.index("# One finished measurement window at the current rate")]
