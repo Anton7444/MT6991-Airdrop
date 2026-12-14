@@ -247,6 +247,10 @@ object Hub {
 
     /** The radio is up only for a send (receiving off), see [ReceivePolicy.SEND_RADIO_LINGER_MS]. */
     @Volatile private var sendRadio = false
+    @Volatile private var busyMarkedAt = 0L
+    private val _idleFast = MutableStateFlow(false)
+    /** Keep AirDrop on the shared 5 GHz channel while idle: faster receiving, slower Wi-Fi. */
+    val idleFast: StateFlow<Boolean> = _idleFast
     @Volatile private var sendRadioUsedAt = 0L
 
     private fun identityImported() = AppleIdentity.state.value.imported
@@ -280,6 +284,7 @@ object Hub {
     /** A send needs the radio; with receiving off it is brought up just for that, and requests are declined. */
     private fun useSendRadio() {
         sendRadioUsedAt = android.os.SystemClock.elapsedRealtime()
+        markBusy()
         if (_airdrop.value || !::ctx.isInitialized || !prefs.getBoolean("radio_installed", false)) return
         sendRadio = true
         DiagLog.i(TAG, "radio up for sending (receiving is ${_receiveMode.value})")
@@ -425,6 +430,9 @@ object Hub {
             // Also disarm 1.0.29 on tablets that upgrade the APK first.
             File(ctx.filesDir, "fast-send-awake").delete()
         }
+        _idleFast.value = prefs.getBoolean(IDLE_FAST_KEY, false)
+        applyIdleFast(_idleFast.value)
+        busyMarker().delete()
         AppleIdentity.init(ctx)
         restoreReceiveMode()
         BleWakeAdvertiser.attach(ctx)
@@ -440,6 +448,7 @@ object Hub {
                 try { Thread.sleep(WATCH_POLL_MS) } catch (_: InterruptedException) { return@Thread }
                 runCatching { checkWatches() }.onFailure { DiagLog.w(TAG, "watchdog failed: $it") }
                 runCatching { releaseSendRadio() }
+                runCatching { updateBusyMarker() }
             }
         }.apply { isDaemon = true; name = "airdrop-watchdog" }.start()
         Thread {
@@ -652,6 +661,7 @@ object Hub {
     private val askedAt = ConcurrentHashMap<Long, Long>()
 
     private const val WATCH_POLL_MS = 2_000L
+    private const val IDLE_FAST_KEY = "idle_5ghz"
     private const val LATE_EVENT_MS = 3_000L
     private const val INCOMING_ASK_MS = 5 * 60_000L
 
@@ -890,7 +900,7 @@ object Hub {
     }
 
     fun discover(on: Boolean, wake: String = WAKE_DISCOVER) {
-        if (on && wake != WAKE_DISCOVER) useSendRadio()
+        if (on && wake != WAKE_DISCOVER) useSendRadio() else if (on) markBusy()
         if (on) discoverHolds.hold(wake) else if (!discoverHolds.release(wake)) { sleepReceiver(wake); return }
         // The system share panel keeps its own Apple ID search while it is open.
         if (on) AppleIdentity.search() else if (!panelSearching) AppleIdentity.stopSearch()
@@ -920,6 +930,39 @@ object Hub {
     private fun wakeFor(mac: String) = "send:$mac"
 
     private fun fastSendMarker() = File(ctx.filesDir, "fast-send")
+
+    // The watchdog keeps AirDrop on 2.4 GHz while idle next to 5 GHz Wi-Fi (channel.sh) and moves it to the
+    // shared 5 GHz channel while this marker is fresh: a search, a send or a receive.
+    private fun busyMarker() = File(ctx.filesDir, "airdrop-busy")
+
+    private fun markBusy() {
+        if (!::ctx.isInitialized || !RadioInstaller.isMt6991()) return
+        runCatching { busyMarker().writeText("busy\n") }.onSuccess { busyMarkedAt = android.os.SystemClock.elapsedRealtime() }
+    }
+
+    /** Called from the watch thread every couple of seconds. */
+    private fun updateBusyMarker() {
+        if (!::ctx.isInitialized || !RadioInstaller.isMt6991()) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val panelOpen = panelSearching && now - lastPeersAt < 10 * 60_000L
+        val busy = _discovering.value || panelOpen || sendWatches.isNotEmpty() || _outgoing.value.values.any { it.active } ||
+            _incoming.value.any { it.state == ReceiveState.Asking || it.state == ReceiveState.Receiving }
+        if (!busy) {
+            if (busyMarkedAt != 0L) { busyMarker().delete(); busyMarkedAt = 0L }
+        } else if (now - busyMarkedAt >= 5_000L) markBusy()
+    }
+
+    fun setIdleFast(on: Boolean) {
+        _idleFast.value = on
+        prefs.edit().putBoolean(IDLE_FAST_KEY, on).apply()
+        applyIdleFast(on)
+        DiagLog.i(TAG, if (on) "AirDrop stays on 5 GHz while idle" else "AirDrop waits on 2.4 GHz while idle")
+    }
+
+    private fun applyIdleFast(on: Boolean) {
+        val f = File(ctx.filesDir, "idle-5ghz")
+        runCatching { if (on) f.writeText("1\n") else f.delete() }
+    }
 
     @Synchronized private fun updateFastSendMarker() {
         if (!RadioInstaller.isMt6991()) return

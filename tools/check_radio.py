@@ -38,7 +38,7 @@ print("Radio archive and script checks passed")
 speed = (radio / "speed-watch.sh").read_text()
 judge = speed[speed.index("judge() {"):speed.index("\nwhile :; do", speed.index("judge() {"))]
 constants = "\n".join(line for line in speed.splitlines() if line.startswith(
-    ("TOP=", "TRICKLE=", "COLLAPSE=", "PROBE_GAP=", "PROBE_GAP_MAX=", "SAFE_IDX=", "HOLD=")))
+    ("TOP=", "TRICKLE=", "COLLAPSE=", "PROBE_GAP=", "PROBE_GAP_MAX=", "SAFE_IDX=", "HOLD=", "WIDE_PROVEN=")))
 subprocess.run(["sh", "-eu"], input=constants + "\n" + judge + r"""
 note() { :; }
 reset_window() { :; }
@@ -77,6 +77,15 @@ t=188; judge 105000; test "$idx:$trial:$trial_from" = 3:down:5
 t=192; judge 4250000; test "$idx:$trial" = 3:
 idx=$TOP; t=200; judge 100000; test "$idx" = 1
 t=204; judge 0; test "$idx:$trial" = 5:
+# A fast send that dips for one window near its end keeps the top rate; two dips step down once.
+idx=$TOP; trial=""; hold_until=0; best=35000000; drop_n=0; probe_at=999
+t=300; judge 9000000; test "$idx:$trial" = 5:
+t=303; judge 30000000; test "$idx:$trial" = 5:
+t=306; judge 8000000; test "$idx:$trial" = 5:
+t=309; judge 7000000; test "$idx:$trial" = 4:down
+# A failed upward probe waits at most PROBE_GAP_MAX before the next one.
+idx=4; trial=up; trial_from=3; ref=10000000; probe_gap=$PROBE_GAP_MAX
+t=320; judge 10000000; test "$idx" = 3 && test "$probe_at" -le $((320 + PROBE_GAP_MAX))
 """, text=True, check=True)
 print("Low-rate recovery, idle and backoff checks passed")
 
@@ -122,6 +131,8 @@ check = watch[watch.index("channel_checked_at=0;"):watch.index("# --- Start")]
 with TemporaryDirectory() as folder:
     subprocess.run(["sh", "-eu"], cwd=folder, check=True, input="""
 MODDIR=$PWD
+APP_FILES=$PWD
+touch idle-5ghz
 mkdir -p profiles/6 profiles/44
 touch profiles/6/owly profiles/44/owly
 chmod +x profiles/6/owly profiles/44/owly
@@ -178,8 +189,28 @@ w0='5745 MHz'; c0=5775
 t=150; check_channel; w0='5240 MHz'; c0=5210
 t=160; check_channel; t=170; check_channel; t=200; check_channel
 test "$CH" = 44; test "$(wc -l <stops)" = 1
+
+# Idle next to 5 GHz Wi-Fi: AirDrop waits on 6; busy: the shared channel at once.
+rm idle-5ghz
+test "$(wanted_channel)" = 6
+touch airdrop-busy; test "$(wanted_channel)" = 44
+touch -d '@'$(( $(date +%s) - 60 )) airdrop-busy; test "$(wanted_channel)" = 6   # stale marker
+touch idle-5ghz; test "$(wanted_channel)" = 44; rm idle-5ghz
+w0=""; test "$(wanted_channel)" = 149                                           # no Wi-Fi: nothing to share
+w0='2412 MHz'; wd0=20; c0=2412; test "$(wanted_channel)" = 149
+w0='5240 MHz'; wd0=80; c0=5210
+t=210; check_channel; test "$CH" = 44
+t=220; check_channel; test "$CH" = 44
+t=230; check_channel; test "$CH" = 6          # idle held CHANNEL_STABLE
+test "$(wc -l <stops)" = 2
+touch airdrop-busy
+t=232; check_channel; test "$CH" = 44         # a search or send moves at the next poll
+test "$(wc -l <stops)" = 3
+echo "1: ABC:2242 DEF:FFFF 01" >tcp6
+CH=6; t=234; check_channel; test "$CH" = 6    # but never under an open transfer
+echo "1: ABC:2242 DEF:FFFF 0A" >tcp6
 """, text=True)
-print("Passed channel policy (same block, DFS, 2.4/6 GHz, dual Wi-Fi) and stable switching")
+print("Passed channel policy (same block, DFS, 2.4/6 GHz, dual Wi-Fi), idle on 2.4 GHz and switching")
 
 receive = speed[speed.index("start_receive()"):speed.index("# One finished measurement window at the current rate")]
 track = speed[speed.index("track_receive()"):speed.index("while :; do", speed.index("track_receive()"))]

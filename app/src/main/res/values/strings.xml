@@ -11,7 +11,7 @@
     <string name="hero_off">AirDrop is off</string>
     <string name="hero_off_sub">Receiving is off. Sending still works: the radio starts only while you send.</string>
     <string name="hero_on">AirDrop is on</string>
-    <string name="hero_on_sub">Visible as “%1$s”.</string>
+    <string name="hero_on_sub">Visible as %1$s.</string>
     <string name="hero_starting">Starting AirDrop…</string>
     <string name="hero_starting_sub">This can take up to 2 minutes.</string>
     <string name="hero_failed">AirDrop couldn’t start</string>
@@ -194,7 +194,7 @@
     <string name="id_filter_notice">This filter matches shared contact details without verifying Apple signatures. When inactive, anyone can send a request. Confirm the sender before accepting.</string>
 
     <string name="wifi_title">Wi-Fi &amp; AirDrop · Auto</string>
-    <string name="wifi_body">AirDrop follows Wi-Fi: it uses the same 5 GHz block as Wi-Fi (channel 44 or 149), or 2.4 GHz when that is not possible. Wi-Fi is never moved.</string>
+    <string name="wifi_body">AirDrop follows Wi-Fi: while idle it waits on 2.4 GHz so Wi-Fi keeps its full speed, and for a search or a send it moves into Wi-Fi’s own 5 GHz block (channel 44 or 149). Wi-Fi is never moved.</string>
     <string name="name_title">AirDrop name</string>
     <string name="name_body">Others see this device as “%1$s”.</string>
     <string name="name_field">Name shown to others</string>
@@ -217,10 +217,15 @@
     <string name="airdrop_not_running">AirDrop: not running</string>
     <string name="hero_contacts_off">Contacts Only</string>
     <string name="hero_contacts_noid_sub">Contacts Only needs an Apple ID identity (Settings). Until one is imported nothing can arrive, and the radio stays off.</string>
-    <string name="hero_everyone_sub">Visible to everyone as “%1$s” for %2$d more min, then Contacts Only.</string>
-    <string name="hero_contacts_sub">Visible to your contacts as “%1$s”.</string>
+    <string name="hero_everyone_sub">Visible to everyone as %1$s for %2$d more minutes, then Contacts Only.</string>
+    <string name="hero_contacts_sub">Visible to your contacts as %1$s.</string>
     <string name="hero_sending_sub">On for sending only. Requests from others are declined.</string>
     <string name="mode_off">Off</string>
     <string name="mode_contacts">Contacts</string>
     <string name="mode_everyone">Everyone 10 min</string>
+    <string name="log_copy_section">Copy this section</string>
+    <string name="log_section_copied">Copied “%1$s”</string>
+    <string name="wifi_idle_fast">Fast receiving while idle</string>
+    <string name="wifi_idle_fast_on">AirDrop stays on the 5 GHz channel it shares with Wi-Fi. Receiving is fast, but Wi-Fi is slower even when nothing is sent.</string>
+    <string name="wifi_idle_fast_off">While idle AirDrop waits on 2.4 GHz so Wi-Fi keeps its full speed; it moves to 5 GHz as soon as you search or send. Files sent to you arrive at about 4 MB/s.</string>
 </resources>

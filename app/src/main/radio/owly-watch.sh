@@ -256,20 +256,29 @@ check_app() {
 }
 
 # --- Channel ----------------------------------------------------------------
-# Follows Wi-Fi (channel.sh). A change restarts the daemon, so it waits until
-# the new channel has held for CHANNEL_STABLE seconds and no transfer is open.
+# Follows Wi-Fi and the app's busy marker (channel.sh). A change restarts the
+# daemon, so it waits until the new channel has held for CHANNEL_STABLE seconds
+# and no transfer is open. Leaving the idle channel 6 for a search or a send
+# is the exception: that happens at the next poll.
 channel_checked_at=0; channel_candidate=""; channel_since=0
 check_channel() {
-    [ $((t - channel_checked_at)) -ge "$CHANNEL_EVERY" ] || return 0
+    busy=""
+    [ "$CH" = 6 ] && airdrop_busy && busy=1
+    [ -n "$busy" ] || [ $((t - channel_checked_at)) -ge "$CHANNEL_EVERY" ] || return 0
     channel_checked_at=$t
-    want=$(preferred_channel)
+    want=$(wanted_channel)
     if [ "$want" = "$CH" ]; then channel_candidate=""; return 0; fi
-    if [ "$want" != "$channel_candidate" ]; then channel_candidate=$want; channel_since=$t; return 0; fi
-    [ $((t - channel_since)) -ge "$CHANNEL_STABLE" ] || return 0
+    if [ -n "$busy" ] && [ "$want" != 6 ]; then
+        channel_candidate=$want
+    else
+        if [ "$want" != "$channel_candidate" ]; then channel_candidate=$want; channel_since=$t; return 0; fi
+        [ $((t - channel_since)) -ge "$CHANNEL_STABLE" ] || return 0
+    fi
     airdrop_connection_open && return 0
     set -- $(wifi_link wlan0)
     if stop_owly; then
-        log "channel $CH -> $want (Wi-Fi ${1:-off}${1:+ MHz ${2:-?} MHz wide})"
+        why=""; [ -n "$busy" ] && why="busy, "; [ "$want" = 6 ] && [ -n "${1:-}" ] && why="idle, "
+        log "channel $CH -> $want (${why}Wi-Fi ${1:-off}${1:+ MHz ${2:-?} MHz wide})"
         CH=$want; channel_candidate=""
         rm -f "$MARK"; idle_start_at=0; last_rx=""
     else
@@ -281,7 +290,7 @@ check_channel() {
 # The daemon reads this to stay in shared (coexistence) mode.
 : > "$S/coex-on"
 rm -f "$S/channel-pin" "$S/policy-yield" "$S/policy-5ghz"
-CH=$(preferred_channel)
+CH=$(wanted_channel)
 for pid in $(pidof owly); do
     c=$(channel_of_exe "$(readlink "/proc/$pid/exe")")
     [ -n "$c" ] && CH=$c
@@ -314,7 +323,8 @@ while true; do
             idle_start_at=$t
             start_owly
         fi
-        sleep "$POLL_OFF"
+        # A send with receiving off still needs the busy marker seen quickly.
+        if airdrop_busy; then sleep "$POLL_ON"; else sleep "$POLL_OFF"; fi
         continue
     fi
 

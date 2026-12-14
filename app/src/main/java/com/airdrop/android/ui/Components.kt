@@ -1,7 +1,6 @@
 package com.airdrop.android.ui
 
 import android.content.Context
-import android.os.Build
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -41,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -108,6 +108,8 @@ fun RadarHero(
     onMode: (ReceiveMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val savedName by com.airdrop.android.daemon.Hub.airDropName.collectAsState()
+    val shownName = remember(savedName, status.name) { com.airdrop.android.daemon.Hub.shownName() }
     val cs = MaterialTheme.colorScheme
     val problem = enabled && (!connected || status.failed)
     val live = enabled && !problem
@@ -187,10 +189,10 @@ fun RadarHero(
                             status.failed -> stringResource(R.string.hero_failed_sub, status.error.ifBlank { "-" })
                             !connected -> stringResource(R.string.hero_noradio_sub)
                             status.on && mode == ReceiveMode.Everyone && everyoneLeftMs > 0 ->
-                                stringResource(R.string.hero_everyone_sub, status.name.ifBlank { Build.MODEL }, ((everyoneLeftMs + 59_999) / 60_000).toInt())
-                            status.on && mode == ReceiveMode.ContactsOnly -> stringResource(R.string.hero_contacts_sub, status.name.ifBlank { Build.MODEL })
+                                stringResource(R.string.hero_everyone_sub, shownName, ((everyoneLeftMs + 59_999) / 60_000).toInt())
+                            status.on && mode == ReceiveMode.ContactsOnly -> stringResource(R.string.hero_contacts_sub, shownName)
                             status.on && mode == ReceiveMode.Off -> stringResource(R.string.hero_sending_sub)
-                            status.on -> stringResource(R.string.hero_on_sub, status.name.ifBlank { Build.MODEL })
+                            status.on -> stringResource(R.string.hero_on_sub, shownName)
                             else -> stringResource(R.string.hero_starting_sub)
                         },
                         style = MaterialTheme.typography.bodyMedium,

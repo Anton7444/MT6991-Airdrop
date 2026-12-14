@@ -19,6 +19,8 @@ import java.util.concurrent.TimeUnit
 object AppleIdentity {
     private const val TAG = "AirDrop"
     private const val IFACE = "awdl0"
+    /** Sets N to an nsenter prefix for the global mount namespace, or leaves it empty where that fails. */
+    private const val GLOBAL_NS = "N=; nsenter -t 1 -m -- true 2>/dev/null && N='nsenter -t 1 -m --';"
     private const val PROXY_PORT = 8780
     private const val ROUND_SECONDS = 15
     private const val SEARCH_HOLD_MS = 10 * 60_000L
@@ -339,7 +341,9 @@ object AppleIdentity {
     fun send(target: Target, items: List<String>, cancelled: () -> Boolean, report: (SendState, Long, Long, String) -> Unit) {
         val mode = if (target.publicPeer) "send-public" else "send"
         DiagLog.i(TAG, "$mode to ${Redact.name(target.name)} (${Redact.mac(target.mac)}): ${items.size} item(s)")
-        val cmd = "echo PID \$\$; exec ${quote(bin)} $mode ${quote(dir.path)} $IFACE ${quote(target.address)} " +
+        // Files staged by the share panel sit in another app's data, which this app's mount namespace
+        // cannot see: run the helper in the global namespace, as the daemon is. No fork, so the PID holds.
+        val cmd = "echo PID \$\$; $GLOBAL_NS exec \$N ${quote(bin)} $mode ${quote(dir.path)} $IFACE ${quote(target.address)} " +
             "${quote(target.port)} ${quote(target.flags)} ${quote(deviceName())} ${quote(target.name)} " + items.joinToString(" ") { quote(it) }
         lastSend[target.mac] = SystemClock.elapsedRealtime()
         var ended = false

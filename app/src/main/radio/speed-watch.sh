@@ -81,7 +81,8 @@ COLLAPSE=300000     # bytes/s: below this a send is considered collapsed
 RX_MIN=8000         # include sustained 0.1 Mbps receives (12,500 B/s)
 TRICKLE=8000        # bytes/s: sustained sends, including 0.1 Mbps
 PROBE_GAP=15        # seconds before the first attempt at a faster rate
-PROBE_GAP_MAX=120
+PROBE_GAP_MAX=30    # short: a send that slowed for a moment must not sit on a low rate for minutes
+WIDE_PROVEN=2000000 # bytes/s: a wide send that once ran this fast is not blamed for a later dip
 HOLD=30             # seconds to leave the rate alone after a step down that did not help
 REMEMBER=180        # seconds a settled rate is reused by the next send
 
@@ -287,7 +288,7 @@ start_send() {
     send_bw=$(allowed_width)
     if [ "$chan" = "${saved_channel:-}" ] && [ $((t - saved_at)) -lt "$REMEMBER" ]; then idx=$saved_idx; else idx=$TOP; fi
     [ -f "$PIN" ] && idx=$TOP
-    trial=""; best=0; hold_until=0
+    trial=""; best=0; hold_until=0; drop_n=0
     probe_gap=$PROBE_GAP; probe_at=$((t + PROBE_GAP))
     reset_window
 }
@@ -389,8 +390,12 @@ judge() {
                     if [ "$idx" -gt "$SAFE_IDX" ]; then try_step "$SAFE_IDX" down "$g"; else try_step 0 down "$g"; fi
                     return
                 elif [ "$g" -lt $((best / 100 * 40)) ]; then
-                    try_step $((idx - 1)) down "$g"
-                    return
+                    # The end of a send dips on its own (the receiver writes, the last files are small):
+                    # step down only when two windows in a row say so.
+                    drop_n=$(( ${drop_n:-0} + 1 ))
+                    if [ "$drop_n" -ge 2 ]; then drop_n=0; try_step $((idx - 1)) down "$g"; return; fi
+                else
+                    drop_n=0
                 fi
             fi
             if [ "$idx" -lt "$TOP" ] && [ "$t" -ge "$probe_at" ] && [ "$g" -ge "$COLLAPSE" ]; then
@@ -536,7 +541,10 @@ while :; do
                     if [ "$win_n" -ge "$WINDOW" ]; then
                         goodput=$((win_sum / win_n))
                         win_n=0; win_sum=0
-                        if [ "$width" != 0 ] && [ "$goodput" -lt "$COLLAPSE" ]; then
+                        # Only a wide send that never got going is blamed on the width; pauses
+                        # (between files, at the end) and a send already proven fast are not.
+                        if [ "$width" != 0 ] && [ "$goodput" -ge "$TRICKLE" ] && [ "$goodput" -lt "$COLLAPSE" ] &&
+                            [ "$best" -lt "$WIDE_PROVEN" ]; then
                             wide_bad=$(( ${wide_bad:-0} + 1 ))
                             if [ "$wide_bad" -ge 2 ]; then
                                 note "$(width_name "$width") send collapsed ($((goodput / 1000)) kB/s); back to 20 MHz for 10 minutes"

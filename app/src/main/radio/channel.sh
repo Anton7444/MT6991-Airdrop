@@ -12,7 +12,17 @@
 #   any other 5 GHz channel (DFS 52-144)  -> 6   (2.4 GHz radio, Wi-Fi untouched)
 # A block that covers the AirDrop channel keeps the radio's centre frequency
 # where Wi-Fi already has it, so neither side has to retune.
+#
+# Even on the same block an idle AirDrop still takes radio time from Wi-Fi
+# every few hundred milliseconds. So while nothing is searched, sent or
+# received, AirDrop waits on 6 (the 2.4 GHz radio, Wi-Fi untouched; iPhones
+# still find it there) and moves to the shared 5 GHz channel only while the
+# app says it is busy. The user can keep it on 5 GHz for faster receiving.
 PROFILE_DIR=$MODDIR/profiles
+APP_FILES=${APP_FILES:-/data/user/0/com.owly.android/files}
+BUSY_MARKER=$APP_FILES/airdrop-busy     # refreshed by the app every few seconds while busy
+KEEP5_MARKER=$APP_FILES/idle-5ghz       # present: stay on the 5 GHz channel while idle
+BUSY_FRESH=15
 
 # Prints "primary_mhz width_mhz center_mhz" for a connected station, nothing otherwise.
 wifi_link() {
@@ -81,4 +91,31 @@ channel_of_exe() {
         */profiles/*/owly) c=${1%/owly}; echo "${c##*/}" ;;
         */owly) echo 149 ;;
     esac
+}
+
+# 0 while the app reports a search, a send or a receive (its marker is fresh).
+airdrop_busy() {
+    m=$(stat -c %Y "$BUSY_MARKER" 2>/dev/null) || return 1
+    case "$m" in ''|*[!0-9]*) return 1 ;; esac
+    a=$(( $(date +%s) - m ))
+    [ "$a" -ge -5 ] && [ "$a" -lt "$BUSY_FRESH" ]
+}
+
+# 0 when a station is connected on 5 GHz.
+wifi_on_5ghz() {
+    for iface in wlan0 wlan1; do
+        case "$(wifi_freq "$iface")" in 5[0-8][0-9][0-9]) return 0 ;; esac
+    done
+    return 1
+}
+
+# The channel for right now: the shared 5 GHz channel while busy (or when the
+# user keeps it), 2.4 GHz while idle next to 5 GHz Wi-Fi.
+wanted_channel() {
+    wc=$(preferred_channel)
+    if [ "$wc" != 6 ] && [ -x "$PROFILE_DIR/6/owly" ] && [ ! -f "$KEEP5_MARKER" ] &&
+        ! airdrop_busy && wifi_on_5ghz; then
+        wc=6
+    fi
+    echo "$wc"
 }

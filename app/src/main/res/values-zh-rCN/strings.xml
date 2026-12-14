@@ -11,7 +11,7 @@
     <string name="hero_off">AirDrop 未开启</string>
     <string name="hero_off_sub">接收已关闭。仍可发送：只有发送时才会启动无线电。</string>
     <string name="hero_on">AirDrop 已开启</string>
-    <string name="hero_on_sub">显示为“%1$s”。</string>
+    <string name="hero_on_sub">显示为 %1$s。</string>
     <string name="hero_starting">正在开启 AirDrop…</string>
     <string name="hero_starting_sub">最多需要 2 分钟。</string>
     <string name="hero_failed">AirDrop 未能开启</string>
@@ -194,7 +194,7 @@
     <string name="id_filter_notice">此功能比对联系信息，未验证 Apple 签名。过滤未运行时，任何人都能发送请求。接受前请确认对方身份。</string>
 
     <string name="wifi_title">Wi-Fi 与 AirDrop · 自动选频</string>
-    <string name="wifi_body">AirDrop 跟随 Wi-Fi：使用与 Wi-Fi 同一个 5 GHz 区块（信道 44 或 149），做不到时改用 2.4 GHz。不会移动 Wi-Fi。</string>
+    <string name="wifi_body">AirDrop 跟随 Wi-Fi：空闲时在 2.4 GHz 等待，Wi-Fi 保持全速；搜索或发送时切到 Wi-Fi 所在的 5 GHz 区块（信道 44 或 149）。不会移动 Wi-Fi。</string>
     <string name="name_title">AirDrop 名称</string>
     <string name="name_body">其他人看到的名称：“%1$s”。</string>
     <string name="name_field">对端看到的名字</string>
@@ -217,10 +217,15 @@
     <string name="airdrop_not_running">AirDrop：未运行</string>
     <string name="hero_contacts_off">仅限联系人</string>
     <string name="hero_contacts_noid_sub">“仅限联系人”需要 Apple ID 身份（设置页）。导入前任何人都传不进来，无线电保持关闭。</string>
-    <string name="hero_everyone_sub">所有人都能看到“%1$s”，还有 %2$d 分钟，之后改回仅限联系人。</string>
-    <string name="hero_contacts_sub">联系人能看到“%1$s”。</string>
+    <string name="hero_everyone_sub">所有人都能看到 %1$s，还有 %2$d 分钟，之后改回仅限联系人。</string>
+    <string name="hero_contacts_sub">联系人能看到 %1$s。</string>
     <string name="hero_sending_sub">只为发送而开启，其他人的请求会被拒绝。</string>
     <string name="mode_off">关闭</string>
     <string name="mode_contacts">仅限联系人</string>
     <string name="mode_everyone">所有人 10 分钟</string>
+    <string name="log_copy_section">复制这一段</string>
+    <string name="log_section_copied">已复制“%1$s”</string>
+    <string name="wifi_idle_fast">空闲时保持快速接收</string>
+    <string name="wifi_idle_fast_on">AirDrop 一直留在与 Wi-Fi 共用的 5 GHz 信道。接收较快，但即使没有传输，Wi-Fi 也会变慢。</string>
+    <string name="wifi_idle_fast_off">空闲时 AirDrop 在 2.4 GHz 等待，Wi-Fi 保持全速；一开始搜索或发送就会切到 5 GHz。别人发给你的文件约 4 MB/s。</string>
 </resources>

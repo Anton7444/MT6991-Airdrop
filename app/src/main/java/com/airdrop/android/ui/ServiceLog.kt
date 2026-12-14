@@ -199,7 +199,13 @@ fun ServiceLogScreen(onClose: () -> Unit) {
                 sections.forEach { s ->
                     // Problems open by default; the rest stay folded to a single row.
                     val open = expanded[s.title] ?: (s.title == "Problems" || s.title == "Status")
-                    item(key = "h:" + s.title) { LogHeader(s, open) { expanded[s.title] = !open } }
+                    item(key = "h:" + s.title) {
+                        LogHeader(s, open, onToggle = { expanded[s.title] = !open }, onCopy = {
+                            // One section alone, titled, ready to paste into a chat or an issue.
+                            clipboard.setText(AnnotatedString("== ${s.title}\n" + s.lines.joinToString("\n")))
+                            android.widget.Toast.makeText(context, context.getString(R.string.log_section_copied, s.title), android.widget.Toast.LENGTH_SHORT).show()
+                        })
+                    }
                     if (open) {
                         val lines = s.lines.ifEmpty { listOf("—") }
                         items(lines.size, key = { "l:${s.title}:$it" }) { i -> LogLine(lines[i], problem = s.title == "Problems") }
@@ -211,17 +217,20 @@ fun ServiceLogScreen(onClose: () -> Unit) {
 }
 
 @Composable
-private fun LogHeader(s: LogSection, open: Boolean, onToggle: () -> Unit) {
+private fun LogHeader(s: LogSection, open: Boolean, onToggle: () -> Unit, onCopy: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(top = 8.dp).background(cs.surfaceContainer, MaterialTheme.shapes.medium)
-            .clickable(onClick = onToggle).padding(horizontal = 14.dp, vertical = 12.dp),
+            .clickable(onClick = onToggle).padding(start = 14.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (s.trouble) Icon(Icons.Rounded.Warning, null, tint = cs.error, modifier = Modifier.size(18.dp))
         Text(s.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         Text("${s.lines.size}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+        IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Rounded.ContentCopy, stringResource(R.string.log_copy_section), tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
         Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = cs.onSurfaceVariant)
     }
 }

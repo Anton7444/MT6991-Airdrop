@@ -160,6 +160,7 @@ class DaemonClient(
 
     private fun loop() {
         var backoff = 500L
+        var failures = 0
         while (running.get()) {
             var s: LocalSocket? = null
             var up = false
@@ -170,6 +171,8 @@ class DaemonClient(
                 askedAt = 0L
                 synchronized(pending) { socket = s }
                 backoff = 500L
+                if (failures > 1) DiagLog.i(TAG, "daemon reachable again after $failures tries")
+                failures = 0
                 up = true
                 onConnected(true)
                 send(Cmd.status()); send(Cmd.inbox())
@@ -195,7 +198,9 @@ class DaemonClient(
                         .onFailure { DiagLog.w(TAG, "bad event: ${Redact.json(line.take(300))} ($it)") }
                 }
             } catch (t: Throwable) {
-                DiagLog.i(TAG, "no daemon: $t")
+                // One line per outage: the daemon restarting refuses every retry until it is back.
+                if (up) DiagLog.i(TAG, "daemon connection lost: $t")
+                else if (failures++ == 0) DiagLog.i(TAG, "no daemon yet: $t")
             }
             synchronized(pending) { if (socket === s) socket = null }
             runCatching { s?.close() }

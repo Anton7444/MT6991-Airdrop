@@ -777,7 +777,11 @@ private fun WifiCard() {
         }
     }
     val active by Hub.airdrop.collectAsStateWithLifecycle()
+    val idleFast by Hub.idleFast.collectAsStateWithLifecycle()
     val stations = listOf(radios.wifiMhz, radios.secondaryMhz).filter { it > 0 }.distinct()
+    val wifi5 = stations.filter { WifiBand.bandOf(it) == WifiBand.Band.G5 }
+    // A 5 GHz block AirDrop can share: on 6 it is only waiting there while idle.
+    val shareable = wifi5.isNotEmpty() && wifi5.all { !WifiBand.conflicts(it, 44) || !WifiBand.conflicts(it, 149) }
     val wifiLabels = mutableListOf<String>()
     for (mhz in stations) {
         val band = when (WifiBand.bandOf(mhz)) {
@@ -798,7 +802,7 @@ private fun WifiCard() {
         connected && coexRequestFailed -> stringResource(R.string.coex_request_failed)
         connected && (!status.coexAvailable || (status.coexWanted && !status.coexActive)) ->
             status.coexReason.ifBlank { stringResource(R.string.coex_unavailable) }
-        active && radios.airdropChannel == 6 && stations.any { WifiBand.bandOf(it) == WifiBand.Band.G5 } -> stringResource(R.string.wifi_slow_profile)
+        active && radios.airdropChannel == 6 && wifi5.isNotEmpty() && !shareable -> stringResource(R.string.wifi_slow_profile)
         active && stations.any { WifiBand.conflicts(it, radios.airdropChannel) } -> stringResource(R.string.wifi_conflict)
         else -> null
     }
@@ -809,9 +813,19 @@ private fun WifiCard() {
         title = stringResource(R.string.wifi_title),
         body = if (radios.known) "$wifiText · $airdropText" else stringResource(R.string.wifi_body),
         ok = connected && status.coexWanted && status.coexActive && warning == null,
-        hasBody = warning != null,
     ) {
         if (warning != null) Text(warning, style = MaterialTheme.typography.bodyMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.wifi_idle_fast), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    stringResource(if (idleFast) R.string.wifi_idle_fast_on else R.string.wifi_idle_fast_off),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = idleFast, onCheckedChange = Hub::setIdleFast)
+        }
     }
 }
 
